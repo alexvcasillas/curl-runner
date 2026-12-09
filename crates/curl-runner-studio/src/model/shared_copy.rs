@@ -527,6 +527,8 @@ pub struct Recovered {
     pub restored: Vec<PathBuf>,
     /// Hidden folders of an add or update that never finished, removed.
     pub removed: Vec<PathBuf>,
+    /// Leftovers that couldn't be moved back or removed, and why.
+    pub failed: Vec<(PathBuf, String)>,
 }
 
 /// After a crash or force quit: finishes what an add ([`materialize`]) or
@@ -574,13 +576,13 @@ pub fn recover_leftovers(base: &Path) -> Recovered {
             if l.kind == LeftoverKind::Old && !root.exists() {
                 match std::fs::rename(&path, &root) {
                     Ok(()) => out.restored.push(root),
-                    Err(e) => log::warn!("couldn't move {} back: {e}", path.display()),
+                    Err(e) => out.failed.push((path, e.to_string())),
                 }
                 continue;
             }
             match std::fs::remove_dir_all(&path) {
                 Ok(()) => out.removed.push(path),
-                Err(e) => log::warn!("couldn't remove {}: {e}", path.display()),
+                Err(e) => out.failed.push((path, e.to_string())),
             }
         }
     }
@@ -839,7 +841,7 @@ mod tests {
         let theirs = elsewhere.path().join(".other.1.0.tmp");
         std::fs::create_dir(&theirs).unwrap();
         let r = recover_leftovers(base.path());
-        assert_eq!(r.restored, [root.clone()]);
+        assert_eq!(r.restored, std::slice::from_ref(&root));
         assert!(root.is_dir());
         assert!(r.removed.is_empty() && theirs.is_dir());
     }

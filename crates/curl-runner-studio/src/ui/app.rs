@@ -354,6 +354,12 @@ pub fn run() {
             for root in &r.restored {
                 log::info!("put back {} after an unfinished update", root.display());
             }
+            for (path, e) in &r.failed {
+                log::warn!(
+                    "couldn't clear {} after an unfinished update: {e}",
+                    path.display()
+                );
+            }
         }
         let reopen = store
             .base()
