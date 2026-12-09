@@ -11,6 +11,14 @@ export const MARKETING_PAGES: { path: string; sources: string[] }[] = [
     path: '/alternatives',
     sources: ['app/(marketing)/alternatives/page.tsx', 'lib/alternatives.ts'],
   },
+  {
+    path: '/use-cases/local-api-testing',
+    sources: ['app/(marketing)/use-cases/local-api-testing/page.tsx', 'lib/use-cases.ts'],
+  },
+  {
+    path: '/use-cases/ci-api-testing',
+    sources: ['app/(marketing)/use-cases/ci-api-testing/page.tsx', 'lib/use-cases.ts'],
+  },
   { path: '/collections', sources: ['app/(marketing)/collections/page.tsx', 'lib/gallery.ts'] },
   { path: '/downloads', sources: ['app/(marketing)/downloads/page.tsx', CLI_CHANGELOG] },
   { path: '/tools-database', sources: ['app/(marketing)/tools-database/page.tsx', CLI_CHANGELOG] },
