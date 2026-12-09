@@ -17,6 +17,8 @@ const COLUMNS: { title: string; links: { label: string; href: string }[] }[] = [
     title: 'Resources',
     links: [
       { label: 'Docs', href: '/docs' },
+      { label: 'Local API testing', href: '/use-cases/local-api-testing' },
+      { label: 'API testing in CI', href: '/use-cases/ci-api-testing' },
       { label: 'Alternatives', href: '/alternatives' },
       { label: 'Tools database', href: '/tools-database' },
     ],

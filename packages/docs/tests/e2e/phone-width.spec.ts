@@ -4,6 +4,8 @@ const PAGES = [
   '/',
   '/features/retry-mechanism',
   '/alternatives',
+  '/use-cases/local-api-testing',
+  '/use-cases/ci-api-testing',
   '/alternatives/postman',
   '/alternatives/insomnia',
   '/alternatives/bruno',

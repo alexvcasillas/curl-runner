@@ -12,6 +12,14 @@ export const MARKETING_PAGES: { path: string; sources: string[] }[] = [
     path: '/alternatives',
     sources: ['app/(marketing)/alternatives/page.tsx', 'lib/alternatives.ts'],
   },
+  {
+    path: '/use-cases/local-api-testing',
+    sources: ['app/(marketing)/use-cases/local-api-testing/page.tsx', 'lib/use-cases.ts'],
+  },
+  {
+    path: '/use-cases/ci-api-testing',
+    sources: ['app/(marketing)/use-cases/ci-api-testing/page.tsx', 'lib/use-cases.ts'],
+  },
   ...['postman', 'insomnia', 'bruno', 'curl'].map((slug) => ({
     path: `/alternatives/${slug}`,
     sources: [
