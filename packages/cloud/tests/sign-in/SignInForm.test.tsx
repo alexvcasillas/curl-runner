@@ -69,7 +69,8 @@ describe('SignInForm', () => {
     await user.click(screen.getByRole('button', { name: 'Email me a code' }));
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent('Try again in 12 minutes, or use GitHub or Google.');
-    expect(screen.getByRole('button', { name: 'Email me a code' })).toBeDisabled();
+    // The alert can render while the button still reads "Sending code…": wait for the label.
+    expect(await screen.findByRole('button', { name: 'Email me a code' })).toBeDisabled();
   });
 
   it('offers a new code when the code expired', async () => {
