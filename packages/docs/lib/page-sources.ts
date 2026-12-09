@@ -7,6 +7,7 @@ const CLI_CHANGELOG = '../cli/CHANGELOG.md';
 /** Marketing routes and their sources. */
 export const MARKETING_PAGES: { path: string; sources: string[] }[] = [
   { path: '', sources: ['app/(marketing)/page.tsx', 'lib/home-features.ts'] },
+  { path: '/features', sources: ['app/(marketing)/features/page.tsx', 'lib/features-data.ts'] },
   {
     path: '/alternatives',
     sources: ['app/(marketing)/alternatives/page.tsx', 'lib/alternatives.ts'],

@@ -243,4 +243,14 @@ describe('redirects', () => {
       permanent: true,
     });
   });
+
+  // An external link truncated to /inst 404'd in the Supapulse audit; it meant the install page.
+  it('sends /inst to /downloads permanently', async () => {
+    const redirects = (await nextConfig.redirects?.()) ?? [];
+    expect(redirects).toContainEqual({
+      source: '/inst',
+      destination: '/downloads',
+      permanent: true,
+    });
+  });
 });
