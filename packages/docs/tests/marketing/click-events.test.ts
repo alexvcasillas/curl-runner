@@ -20,11 +20,11 @@ describe('clickEvent', () => {
 
   it('finds the marked ancestor of a nested click target', () => {
     const root = el(
-      '<button data-event="install_copy" data-event-method="npm"><svg></svg></button>',
+      '<button data-event="download" data-event-product="studio"><svg></svg></button>',
     );
     expect(clickEvent(root.querySelector('svg'))).toEqual({
-      name: 'install_copy',
-      data: { method: 'npm' },
+      name: 'download',
+      data: { product: 'studio' },
     });
   });
 

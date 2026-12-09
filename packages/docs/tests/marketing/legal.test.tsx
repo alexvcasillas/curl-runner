@@ -5,6 +5,7 @@ import TermsPage, { metadata as termsMeta } from '@/app/(marketing)/terms/page';
 import { SiteFooter } from '@/components/site/SiteFooter';
 import { CONTACT_EMAIL, PROCESSORS } from '@/lib/legal';
 import { MARKETING_PAGES } from '@/lib/page-sources';
+import pkg from '../../package.json';
 
 describe('privacy page', () => {
   it('has its title, canonical URL and a dated heading', () => {
@@ -107,5 +108,15 @@ describe('legal links', () => {
     const paths = MARKETING_PAGES.map((p) => p.path);
     expect(paths).toContain('/privacy');
     expect(paths).toContain('/terms');
+  });
+});
+
+describe('website analytics', () => {
+  it('names only the analytics the site loads', () => {
+    const deps = { ...pkg.dependencies, ...pkg.devDependencies };
+    expect(Object.keys(deps)).not.toContain('@vercel/analytics');
+    const { container } = render(<PrivacyPage />);
+    expect(container.textContent).not.toContain('Vercel Web Analytics');
+    expect(container.textContent).toContain('counts page views with Supapulse');
   });
 });

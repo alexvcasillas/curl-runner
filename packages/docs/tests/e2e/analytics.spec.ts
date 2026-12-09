@@ -100,15 +100,6 @@ test('a binary download sends one download event with platform and arch', async 
   await expect.poll(() => events(sent, 'download')).toEqual([{ product: 'cli', platform, arch }]);
 });
 
-test('copying an install command sends install_copy with the method', async ({ page, context }) => {
-  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
-  const sent = await captureAll(page);
-  await page.goto('/');
-  await page.getByRole('button', { name: 'Copy install command' }).first().click();
-  await expect.poll(() => events(sent, 'install_copy')).toHaveLength(1);
-  expect(events(sent, 'install_copy')[0]?.method).toMatch(/^[a-z-]+$/);
-});
-
 test('leaving a page sends its engagement', async ({ page }) => {
   const sent = await captureAll(page);
   await page.goto('/docs');
