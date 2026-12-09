@@ -4,7 +4,10 @@
 use crate::escape_control;
 use crate::net;
 use curl::easy::List;
-use curl_runner_cloud_proto::{ErrorBody, ErrorCode, Plan, Role, ServerInfo, SharedInfo, Snapshot};
+use curl_runner_cloud_proto::{
+    BundleFile, ErrorBody, ErrorCode, Plan, PublishRequest, PublishResponse, Role, ServerInfo,
+    SharedInfo, Snapshot, Source, VersionSummary,
+};
 use flate2::{Compression, write::GzEncoder};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::Write;
@@ -64,6 +67,11 @@ impl std::fmt::Debug for Verified {
     }
 }
 
+/// Where a collection's versions are published.
+pub fn versions_path(team: &str, collection: &str) -> String {
+    format!("/v1/teams/{team}/collections/{collection}/versions")
+}
+
 /// Plain http is only for a loopback host.
 pub fn check_server(url: &str) -> Result<(), String> {
     const MSG: &str = "Use an https:// server. Plain http is only allowed for localhost.";
@@ -99,6 +107,78 @@ pub struct Me {
 pub struct Latest {
     pub version: u32,
     pub hash: String,
+}
+
+/// A collection's sharing, as the team sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct TeamShare {
+    pub access: curl_runner_cloud_proto::Access,
+    /// The landing page, `{app}/s/{token}`.
+    pub link: String,
+    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// An admin turned the link off: it can't be used or reset.
+    #[serde(default)]
+    pub link_disabled: bool,
+    pub entries: Vec<ShareEntry>,
+    /// Shown in the public gallery. Older servers leave it out.
+    #[serde(default)]
+    pub listed: bool,
+    /// The collection's description; listing needs one.
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+/// Someone (an email) or everyone at a domain (`*@globex.com`) on the list.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ShareEntry {
+    pub entry: String,
+    /// `email` or `domain`.
+    pub kind: String,
+    pub invited_at: chrono::DateTime<chrono::Utc>,
+    pub opened: bool,
+}
+
+/// A change to a collection's sharing; unset fields stay as they are.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ShareChange {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub access: Option<curl_runner_cloud_proto::Access>,
+    /// `Some(None)` is never.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_in_days: Option<Option<u32>>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub reset_link: bool,
+    /// In or out of the public gallery (Public, with a description).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listed: Option<bool>,
+    /// The gallery's summary; empty clears it (and unlists).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// `s` as one path segment (`*@globex.com`, `ada+x@acme.dev`).
+fn segment(s: &str) -> String {
+    let mut u = url::Url::parse("http://x/").expect("a valid URL");
+    u.path_segments_mut().expect("a base URL").push(s);
+    u.path()[1..].to_string()
+}
+
+/// A team's collection as `GET /v1/teams/{team}/collections` lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct CollectionRow {
+    pub slug: String,
+    pub current_version: Option<u32>,
+    /// Where its versions come from; older servers leave it out.
+    #[serde(default)]
+    pub source: Option<Source>,
+    #[serde(default)]
+    pub name: Option<String>,
+    /// When the current version was made, and by whom (an email, or
+    /// `token {name}`).
+    #[serde(default)]
+    pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(default)]
+    pub publisher: Option<String>,
 }
 
 pub struct Client {
@@ -232,8 +312,18 @@ impl Client {
         path: &str,
         body: Option<&[u8]>,
     ) -> Result<(u16, Vec<u8>), CloudError> {
+        self.call_gz(method, path, body, false)
+    }
+
+    fn call_gz(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&[u8]>,
+        gzip: bool,
+    ) -> Result<(u16, Vec<u8>), CloudError> {
         let (status, resp) = self
-            .send(method, path, body, false)
+            .send(method, path, body, gzip)
             .map_err(|e| CloudError::Unreachable(e.0))?;
         if (200..300).contains(&status) {
             return Ok((status, resp));
@@ -286,6 +376,158 @@ impl Client {
     /// The files and inputs of a shared collection's current version.
     pub fn snapshot(&self, token: &str) -> Result<Snapshot, CloudError> {
         self.json("GET", &format!("/v1/shared/{token}/snapshot"), None::<&()>)
+    }
+
+    /// A team's collections. `team` is a validated slug.
+    pub fn collections(&self, team: &str) -> Result<Vec<CollectionRow>, CloudError> {
+        self.json("GET", &format!("/v1/teams/{team}/collections"), None::<&()>)
+    }
+
+    /// One version's summary (who, when, git, hash). Inputs are left out.
+    pub fn version(
+        &self,
+        team: &str,
+        collection: &str,
+        n: u32,
+    ) -> Result<VersionSummary, CloudError> {
+        self.json(
+            "GET",
+            &format!("{}/{n}", versions_path(team, collection)),
+            None::<&()>,
+        )
+    }
+
+    /// One version's files.
+    pub fn version_files(
+        &self,
+        team: &str,
+        collection: &str,
+        n: u32,
+    ) -> Result<Vec<BundleFile>, CloudError> {
+        self.json(
+            "GET",
+            &format!("{}/{n}/files", versions_path(team, collection)),
+            None::<&()>,
+        )
+    }
+
+    /// Publish a new version of `team/collection` (gzipped). `201` is a new
+    /// version, `200` an unchanged one.
+    pub fn publish(
+        &self,
+        team: &str,
+        collection: &str,
+        req: &PublishRequest,
+    ) -> Result<PublishResponse, CloudError> {
+        let body = serde_json::to_vec(req).map_err(|e| CloudError::Unreachable(e.to_string()))?;
+        let (status, resp) =
+            self.call_gz("PUT", &versions_path(team, collection), Some(&body), true)?;
+        serde_json::from_slice(&resp).map_err(|_| not_the_api(status))
+    }
+
+    fn share_path(team: &str, collection: &str) -> String {
+        format!("/v1/teams/{team}/collections/{collection}/share")
+    }
+
+    /// A new, empty collection that syncs from the studio. A slug the team
+    /// already has is a `409 conflict`.
+    pub fn create_collection(
+        &self,
+        team: &str,
+        slug: &str,
+        name: &str,
+    ) -> Result<CollectionRow, CloudError> {
+        #[derive(serde::Serialize)]
+        struct Body<'a> {
+            slug: &'a str,
+            name: &'a str,
+        }
+        self.json(
+            "POST",
+            &format!("/v1/teams/{team}/collections"),
+            Some(&Body { slug, name }),
+        )
+    }
+
+    /// Switches a collection's source (owners only; a member gets `403`).
+    pub fn set_source(
+        &self,
+        team: &str,
+        collection: &str,
+        source: Source,
+    ) -> Result<CollectionRow, CloudError> {
+        #[derive(serde::Serialize)]
+        struct Body {
+            source: Source,
+        }
+        self.json(
+            "PATCH",
+            &format!("/v1/teams/{team}/collections/{collection}"),
+            Some(&Body { source }),
+        )
+    }
+
+    /// One two-way sync of a collection whose source is the studio. Sent
+    /// gzipped: a first sync carries every file.
+    pub fn sync(
+        &self,
+        team: &str,
+        collection: &str,
+        req: &curl_runner_cloud_proto::sync::SyncRequest,
+    ) -> Result<curl_runner_cloud_proto::sync::SyncResponse, CloudError> {
+        let body = serde_json::to_vec(req).map_err(|e| CloudError::Unreachable(e.to_string()))?;
+        let path = format!("/v1/teams/{team}/collections/{collection}/sync");
+        let (status, resp) = self.call_gz("POST", &path, Some(&body), true)?;
+        serde_json::from_slice(&resp).map_err(|_| not_the_api(status))
+    }
+
+    /// A collection's access, link and list.
+    pub fn share(&self, team: &str, collection: &str) -> Result<TeamShare, CloudError> {
+        self.json("GET", &Self::share_path(team, collection), None::<&()>)
+    }
+
+    /// Changes access, expiry or the link (reset); answers the new settings.
+    pub fn change_share(
+        &self,
+        team: &str,
+        collection: &str,
+        change: &ShareChange,
+    ) -> Result<TeamShare, CloudError> {
+        self.json("PATCH", &Self::share_path(team, collection), Some(change))
+    }
+
+    /// Adds an email or `*@domain` to the list; `notify` emails the link
+    /// (never to a domain).
+    pub fn add_share_entry(
+        &self,
+        team: &str,
+        collection: &str,
+        entry: &str,
+        notify: bool,
+    ) -> Result<ShareEntry, CloudError> {
+        let body = serde_json::json!({"entry": entry, "notify": notify});
+        self.json(
+            "POST",
+            &format!("{}/entries", Self::share_path(team, collection)),
+            Some(&body),
+        )
+    }
+
+    pub fn remove_share_entry(
+        &self,
+        team: &str,
+        collection: &str,
+        entry: &str,
+    ) -> Result<(), CloudError> {
+        self.empty(
+            "DELETE",
+            &format!(
+                "{}/entries/{}",
+                Self::share_path(team, collection),
+                segment(entry)
+            ),
+            None,
+        )
     }
 
     /// The current version number and content hash, without the files.
@@ -481,5 +723,165 @@ mod tests {
             Err(CloudError::Api(b, 404)) => assert_eq!(b.error, ErrorCode::NotFound),
             other => panic!("{other:?}"),
         }
+    }
+
+    fn publish_reply(status: u16, body: &'static str) -> Result<PublishResponse, CloudError> {
+        let srv = TestServer::with_handler(move |r| {
+            assert_eq!(
+                (r.method.as_str(), r.url.as_str()),
+                ("PUT", "/v1/teams/acme/collections/pay/versions")
+            );
+            assert_eq!(r.header("content-encoding"), Some("gzip"));
+            Response::from_data(body.as_bytes().to_vec()).with_status_code(status)
+        });
+        let req = PublishRequest {
+            files: Vec::new(),
+            hash: "h".into(),
+            inputs: Vec::new(),
+            name: None,
+            description: None,
+            git: None,
+        };
+        Client::new(&srv.base_url, Some("crs_x".into())).publish("acme", "pay", &req)
+    }
+
+    #[test]
+    fn publish_created_and_unchanged() {
+        use curl_runner_cloud_proto::PublishStatus;
+        let ok = |status: &str| {
+            format!(
+                r#"{{"collection":"pay","version":14,"status":"{status}","changed":{{"added":["a"],"changed":[],"removed":[]}}}}"#
+            )
+            .leak() as &'static str
+        };
+        let r = publish_reply(201, ok("created")).unwrap();
+        assert_eq!((r.version, r.status), (14, PublishStatus::Created));
+        assert_eq!(r.changed.added, ["a"]);
+        let r = publish_reply(200, ok("unchanged")).unwrap();
+        assert_eq!(r.status, PublishStatus::Unchanged);
+    }
+
+    #[test]
+    fn publish_refusals_keep_their_code() {
+        for (status, code, want) in [
+            (409, "wrong_source", ErrorCode::WrongSource),
+            (402, "plan_limit", ErrorCode::PlanLimit),
+        ] {
+            let body = format!(r#"{{"error":"{code}","message":"No."}}"#).leak();
+            match publish_reply(status, body) {
+                Err(CloudError::Api(b, s)) => assert_eq!((b.error, s), (want, status)),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn collections_lists_slugs_and_versions() {
+        let srv = TestServer::with_handler(|r| {
+            assert_eq!(r.url, "/v1/teams/acme/collections");
+            Response::from_data(
+                br#"[{"slug":"pay","current_version":3,"name":"Pay","source":"git"},{"slug":"new","current_version":null}]"#
+                    .to_vec(),
+            )
+        });
+        let rows = Client::new(&srv.base_url, None)
+            .collections("acme")
+            .unwrap();
+        assert_eq!(
+            rows,
+            [
+                CollectionRow {
+                    slug: "pay".into(),
+                    current_version: Some(3),
+                    source: Some(Source::Git),
+                    name: Some("Pay".into()),
+                    updated_at: None,
+                    publisher: None,
+                },
+                CollectionRow {
+                    slug: "new".into(),
+                    current_version: None,
+                    source: None,
+                    name: None,
+                    updated_at: None,
+                    publisher: None,
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn version_and_files() {
+        let srv = TestServer::with_handler(|r| {
+            match r.url.as_str() {
+            "/v1/teams/acme/collections/pay/versions/14" => Response::from_data(
+                br#"{"number":14,"hash":"h","published_at":"2026-11-12T10:00:00Z","publisher":"token CI","git":{"commit":"4f2a9c1aa","git_ref":"refs/heads/main","repo_url":null},"file_count":2,"inputs":[]}"#.to_vec(),
+            ),
+            "/v1/teams/acme/collections/pay/versions/14/files" => Response::from_data(
+                br#"[{"path":"a.yaml","text":"x"}]"#.to_vec(),
+            ),
+            other => panic!("{other}"),
+        }
+        });
+        let c = Client::new(&srv.base_url, None);
+        let v = c.version("acme", "pay", 14).unwrap();
+        assert_eq!((v.number, v.publisher.as_str()), (14, "token CI"));
+        assert_eq!(v.git.unwrap().commit.as_deref(), Some("4f2a9c1aa"));
+        let files = c.version_files("acme", "pay", 14).unwrap();
+        assert_eq!(files[0].path, "a.yaml");
+    }
+
+    #[test]
+    fn share_calls_shape_their_requests() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let s2 = seen.clone();
+        let srv = TestServer::with_handler(move |r| {
+            s2.lock().unwrap().push((
+                r.method.clone(),
+                r.url.clone(),
+                String::from_utf8_lossy(&r.body).into_owned(),
+            ));
+            let share = br#"{"access":"restricted","link":"https://cloud.example/s/t","expires_at":null,"link_disabled":false,"entries":[{"entry":"*@globex.com","kind":"domain","invited_at":"2026-11-12T10:00:00Z","opened":true}]}"#;
+            match r.method.as_str() {
+                "DELETE" => Response::from_data(Vec::new()).with_status_code(204),
+                "POST" => Response::from_data(
+                    br#"{"entry":"ada+x@acme.dev","kind":"email","invited_at":"2026-11-12T10:00:00Z","opened":false}"#.to_vec(),
+                )
+                .with_status_code(201),
+                _ => Response::from_data(share.to_vec()),
+            }
+        });
+        let c = Client::new(&srv.base_url, Some("crs_x".into()));
+        let s = c.share("acme", "pay").unwrap();
+        assert_eq!(s.entries[0].kind, "domain");
+        c.change_share(
+            "acme",
+            "pay",
+            &ShareChange {
+                expires_in_days: Some(None),
+                reset_link: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let e = c
+            .add_share_entry("acme", "pay", "ada+x@acme.dev", true)
+            .unwrap();
+        assert!(!e.opened);
+        c.remove_share_entry("acme", "pay", "*@globex.com").unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen[0].1, "/v1/teams/acme/collections/pay/share");
+        assert_eq!(
+            (seen[1].0.as_str(), seen[1].2.as_str()),
+            ("PATCH", r#"{"expires_in_days":null,"reset_link":true}"#)
+        );
+        assert_eq!(seen[2].2, r#"{"entry":"ada+x@acme.dev","notify":true}"#);
+        assert_eq!(
+            (seen[3].0.as_str(), seen[3].1.as_str()),
+            (
+                "DELETE",
+                "/v1/teams/acme/collections/pay/share/entries/*@globex.com"
+            )
+        );
     }
 }

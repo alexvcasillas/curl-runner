@@ -67,6 +67,14 @@ actions!(
         OpenHistory,
         /// Leave the run history for the editor (esc).
         CloseHistory,
+        /// Publish the open folder to the server (the sidebar foot's Publish).
+        Publish,
+        /// Share the published collection (the sidebar foot's Share).
+        ShareCollection,
+        /// Open the sidebar header's collection switcher.
+        SwitchCollection,
+        /// List the team's collections and open a synced one here.
+        OpenFromCloud,
         /// Leave the sync conflict screen; the conflicts stay (esc).
         CloseConflicts,
         /// Show the collection's environments and variables.
@@ -463,6 +471,46 @@ pub fn run() {
                             });
                         }
                         "history" => ws.open_history(window, cx),
+                        "account" => ws.toggle_account_menu(cx),
+                        "share-cloud" => ws.open_team_share(window, cx),
+                        "open-cloud" => ws.open_from_cloud(None, window, cx),
+                        "switcher" => ws.toggle_switcher(cx),
+                        "toast" => super::workspace::push_toast(
+                            window,
+                            gpui_kit::component::notification::Notification::info(
+                                super::received::UP_TO_DATE,
+                            ),
+                            cx,
+                        ),
+                        // The collection's Cloud card, once the server said
+                        // where its versions come from.
+                        "cloud-settings" => {
+                            cx.spawn_in(window, async move |ws, cx| {
+                                cx.background_executor()
+                                    .timer(std::time::Duration::from_millis(1500))
+                                    .await;
+                                ws.update_in(cx, |ws, window, cx| {
+                                    ws.open_settings(window, cx);
+                                    if let Some(v) = ws.settings_view.clone() {
+                                        v.update(cx, |v, cx| {
+                                            v.set_page(
+                                                super::collection_settings::Page::General,
+                                                window,
+                                                cx,
+                                            )
+                                        });
+                                    }
+                                })
+                                .ok();
+                            })
+                            .detach();
+                        }
+                        "publish" => {
+                            ws.start_publish(window, cx);
+                            if dev_string("CURL_RUNNER_STUDIO_SUBMIT").is_some() {
+                                ws.dev_submit_publish(cx);
+                            }
+                        }
                         "tour" | "tour-run" | "tour-result" => {
                             let fill = dev_string("CURL_RUNNER_STUDIO_FILL").unwrap_or_default();
                             ws.dev_tour(&fill, &show, window, cx);
@@ -555,6 +603,10 @@ pub fn app_backend(base: Option<&Path>, mock_env: Option<&str>) -> Arc<dyn Backe
         // The mock is a development aid: a release build ignores the switch.
         if cfg!(debug_assertions) && mock_env == Some("1") {
             return Arc::new(MockBackend::open(base, MOCK_LATENCY));
+        }
+        // The mock as the real server is today: folders publish.
+        if cfg!(debug_assertions) && mock_env == Some("publish") {
+            return Arc::new(MockBackend::open(base, MOCK_LATENCY).publishing());
         }
         let sessions = Arc::new(KeychainSessions::new(KeychainSecrets, base));
         Arc::new(HttpBackend::open(base, sessions))
@@ -667,7 +719,10 @@ fn toggle_dev(backend: &Arc<dyn Backend>, flip: fn(&dyn DevControls), cx: &mut A
 /// Folder of YAML tab on the folder in `CURL_RUNNER_STUDIO_FILL`) or
 /// `palette` (with the
 /// query in `CURL_RUNNER_STUDIO_QUERY` and the row in
-/// `CURL_RUNNER_STUDIO_SELECT`, if set); `problem`
+/// `CURL_RUNNER_STUDIO_SELECT`, if set); `account` the account menu;
+/// `share-cloud` a published folder's Share dialog, `publish` Publish, as the sidebar foot's button (with
+/// `CURL_RUNNER_STUDIO_SUBMIT=1`, pressing the dialog's Publish once it can);
+/// `problem`
 /// selects the open file's first problem and opens its popover and `export`
 /// opens the run screen's Export menu (with
 /// `CURL_RUNNER_STUDIO_RUN=collection`), `history` the History screen and

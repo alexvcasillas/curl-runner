@@ -43,7 +43,7 @@ fn server(me_status: u16) -> (TestServer, Log) {
             ("POST", "/v1/auth/handoff/redeem") => json(200, &verified("ada@example.test")),
             ("GET", "/v1/me") if me_status == 200 => json(
                 200,
-                r#"{"user":{"id":"u1","email":"ada@example.test","name":"Ada"},"teams":[]}"#,
+                r#"{"user":{"id":"u1","email":"ada@example.test","name":"Ada"},"teams":[{"slug":"acme","name":"Acme","role":"owner","plan":"team"}]}"#,
             ),
             ("GET", "/v1/me") => json(me_status, r#"{"error":"unauthorized","message":"No."}"#),
             ("POST", "/v1/auth/sign-out") => Response::from_data(Vec::new()).with_status_code(204),
@@ -210,6 +210,49 @@ fn unauthorized_drops_only_that_servers_session() {
         && auth.as_deref() == Some("Bearer crs_new")));
 }
 
+fn acme() -> TeamRef {
+    crate::model::backend::fixtures::acme()
+}
+
+#[test]
+fn sign_in_asks_for_teams_and_caches_them() {
+    let d = tempfile::tempdir().unwrap();
+    let (srv, log) = server(200);
+    let (b, sessions) = backend(Some(d.path()));
+    block_on(b.sign_in_url(&own(&srv.base_url))).unwrap();
+    let acct = block_on(b.complete_sign_in(&callback(&srv.base_url))).unwrap();
+    assert_eq!(acct.teams, [acme()]);
+    assert!(log.lock().unwrap().iter().any(|(m, p, auth)| m == "GET"
+        && p == "/v1/me"
+        && auth.as_deref() == Some("Bearer crs_new")));
+    // A relaunch shows them before the server is asked again.
+    let b2 = HttpBackend::open(Some(d.path()), sessions);
+    assert_eq!(b2.account_on(&srv.base_url).unwrap().teams, [acme()]);
+}
+
+#[test]
+fn sign_in_without_teams_when_me_fails() {
+    let (srv, _) = server(500);
+    let (b, sessions) = backend(None);
+    block_on(b.sign_in_url(&own(&srv.base_url))).unwrap();
+    let acct = block_on(b.complete_sign_in(&callback(&srv.base_url))).unwrap();
+    assert_eq!(
+        (acct.email.as_str(), acct.teams.len()),
+        ("ada@example.test", 0)
+    );
+    assert!(sessions.get(&srv.base_url).unwrap().is_some());
+}
+
+#[test]
+fn refresh_updates_teams() {
+    let (srv, _) = server(200);
+    let (b, sessions) = backend(None);
+    sessions.set(&srv.base_url, "crs_x").unwrap();
+    let acct = block_on(b.refresh_account(&srv.base_url)).unwrap();
+    assert_eq!(acct.teams, [acme()]);
+    assert_eq!(b.account_on(&srv.base_url).unwrap().teams, [acme()]);
+}
+
 #[test]
 fn refresh_without_a_session_is_signed_out() {
     let (srv, log) = server(200);
@@ -258,6 +301,7 @@ fn sign_out_forgets_session_when_offline() {
         crate::model::sessions::CachedAccount {
             name: None,
             email: "a@example.test".into(),
+            teams: Vec::new(),
         },
     );
     cache.save(Some(d.path())).unwrap();
@@ -331,6 +375,7 @@ fn team_side_calls_are_unavailable_until_3b() {
     let key = CollectionKey {
         id: "c".into(),
         name: "C".into(),
+        cloud: None,
     };
     let un = |e: BackendError| assert_eq!(e, BackendError::Unavailable);
     un(block_on(b.sync(&key, &[], &[])).unwrap_err());
@@ -568,7 +613,7 @@ fn record(token: &str, version: u32) -> ReceivedShare {
         name: "Shipping API".into(),
         version,
         added: chrono::NaiveDate::from_ymd_opt(2026, 11, 6).unwrap(),
-        files: [(PathBuf::from("rates/get.yaml"), 42)].into(),
+        files: [(PathBuf::from("rates/get.yaml"), "42".to_string())].into(),
     }
 }
 
@@ -745,4 +790,442 @@ fn a_refused_session_elsewhere_lapses_only_there() {
     assert!(b.account().is_some());
     let servers: Vec<String> = b.accounts().into_iter().map(|(s, _)| s).collect();
     assert_eq!(servers, std::slice::from_ref(&c.base_url));
+}
+
+/// Signed in to a server whose collections and publish answer as given.
+fn publish_server(publish: (u16, &'static str)) -> (TestServer, HttpBackend, Arc<MemorySessions>) {
+    let srv = TestServer::with_handler(move |r: Request| {
+        match (r.method.as_str(), r.url.as_str()) {
+            ("GET", "/v1/teams/acme/collections") => json(
+                200,
+                r#"[{"slug":"pay","current_version":14,"source":"git"},{"slug":"studio","current_version":null,"source":"cloud"}]"#,
+            ),
+            ("GET", "/v1/teams/acme/collections/pay/versions/14") => json(
+                200,
+                r#"{"number":14,"hash":"h","published_at":"2026-11-12T10:00:00Z","publisher":"token CI","git":null,"file_count":1,"inputs":[]}"#,
+            ),
+            ("PUT", "/v1/teams/acme/collections/pay/versions") => json(publish.0, publish.1),
+            _ => json(404, r#"{"error":"not_found","message":"No."}"#),
+        }
+    });
+    let (b, sessions) = backend(None);
+    block_on(b.set_server(own(&srv.base_url))).unwrap();
+    sessions.set(&srv.base_url, "crs_x").unwrap();
+    (srv, b, sessions)
+}
+
+fn request() -> PublishRequest {
+    PublishRequest {
+        files: Vec::new(),
+        hash: "h2".into(),
+        inputs: Vec::new(),
+        name: None,
+        description: None,
+        git: None,
+    }
+}
+
+#[test]
+fn remote_collection_reads_source_and_current_version() {
+    let (_srv, b, _) = publish_server((201, "{}"));
+    assert!(b.publishes());
+    let pay = block_on(b.remote_collection("acme", "pay"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(pay.source, CollectionSource::Git);
+    assert_eq!(pay.current.unwrap().publisher, "token CI");
+    let studio = block_on(b.remote_collection("acme", "studio"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (studio.source, studio.current),
+        (CollectionSource::Cloud, None)
+    );
+    assert_eq!(block_on(b.remote_collection("acme", "nope")).unwrap(), None);
+}
+
+#[test]
+fn publish_refusals_keep_their_kind() {
+    let (_s, b, _) = publish_server((
+        402,
+        r#"{"error":"plan_limit","message":"Upgrade to Team."}"#,
+    ));
+    assert_eq!(
+        block_on(b.publish("acme", "pay", request())).unwrap_err(),
+        BackendError::PlanLimit("Upgrade to Team.".into())
+    );
+    let (_s, b, _) = publish_server((409, r#"{"error":"wrong_source","message":"Syncs."}"#));
+    assert_eq!(
+        block_on(b.publish("acme", "pay", request())).unwrap_err(),
+        BackendError::WrongSource("Syncs.".into())
+    );
+    let (_s, b, _) = publish_server((429, r#"{"error":"rate_limited","message":"Try in 40 s."}"#));
+    assert_eq!(
+        block_on(b.publish("acme", "pay", request())).unwrap_err(),
+        BackendError::Invalid("Try in 40 s.".into())
+    );
+    let (_s, b, sessions) = publish_server((
+        201,
+        r#"{"collection":"pay","version":15,"status":"created","changed":{"added":[],"changed":["a.yaml"],"removed":[]}}"#,
+    ));
+    assert_eq!(
+        block_on(b.publish("acme", "pay", request()))
+            .unwrap()
+            .version,
+        15
+    );
+    sessions.delete(&_s.base_url).unwrap();
+    assert_eq!(
+        block_on(b.publish("acme", "pay", request())).unwrap_err(),
+        BackendError::SignedOut
+    );
+}
+
+#[test]
+fn team_share_calls_map_refusals() {
+    let srv = TestServer::with_handler(move |r: Request| {
+        match (r.method.as_str(), r.url.as_str()) {
+            ("GET", "/v1/teams/acme/collections/pay/share") => json(
+                200,
+                r#"{"access":"public","link":"https://cloud.example/s/t","expires_at":null,"link_disabled":false,"entries":[]}"#,
+            ),
+            ("PATCH", _) => json(
+                402,
+                r#"{"error":"plan_limit","message":"Restricted sharing needs the Team plan."}"#,
+            ),
+            ("POST", _) => json(
+                400,
+                r#"{"error":"invalid_request","message":"An entry is an email like ada@example.com."}"#,
+            ),
+            ("DELETE", "/v1/teams/acme/collections/pay/share/entries/*@globex.com") => {
+                Response::from_data(Vec::new()).with_status_code(204)
+            }
+            _ => json(404, r#"{"error":"not_found","message":"No."}"#),
+        }
+    });
+    let (b, sessions) = backend(None);
+    block_on(b.set_server(own(&srv.base_url))).unwrap();
+    assert_eq!(
+        block_on(b.team_share("acme", "pay")).unwrap_err(),
+        BackendError::SignedOut
+    );
+    sessions.set(&srv.base_url, "crs_x").unwrap();
+    assert_eq!(
+        block_on(b.team_share("acme", "pay")).unwrap().access,
+        LinkAccess::Public
+    );
+    assert_eq!(
+        block_on(b.change_team_share("acme", "pay", ShareChange::default())).unwrap_err(),
+        BackendError::PlanLimit("Restricted sharing needs the Team plan.".into())
+    );
+    assert_eq!(
+        block_on(b.add_share_entry("acme", "pay", "x", false)).unwrap_err(),
+        BackendError::Invalid("An entry is an email like ada@example.com.".into())
+    );
+    block_on(b.remove_share_entry("acme", "pay", "*@globex.com")).unwrap();
+}
+
+/// The studio's publish and share calls against a real server, end to end.
+/// Opt-in: `CURL_RUNNER_E2E_SERVER`, `CURL_RUNNER_E2E_TOKEN` (a `crs_`
+/// session) and `CURL_RUNNER_E2E_TEAM`. Publishes a throwaway collection,
+/// walks its sharing, then deletes it.
+#[test]
+#[ignore = "needs a live server and a session"]
+fn e2e_publish_and_share_against_a_live_server() {
+    let env = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("set {k}"));
+    let (server, token, team) = (
+        env("CURL_RUNNER_E2E_SERVER"),
+        env("CURL_RUNNER_E2E_TOKEN"),
+        env("CURL_RUNNER_E2E_TEAM"),
+    );
+    let slug = format!(
+        "studio-e2e-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    );
+    let (b, sessions) = backend(None);
+    block_on(b.set_server(own(&server))).unwrap();
+    sessions.set(&key(&server), &token).unwrap();
+    let cleanup = || {
+        let _ = Client::new(&key(&server), Some(token.clone())).send(
+            "DELETE",
+            &format!("/v1/teams/{team}/collections/{slug}"),
+            None,
+            false,
+        );
+    };
+    let run = || {
+        let me = block_on(b.refresh_account(&server)).unwrap();
+        let plan = me
+            .teams
+            .iter()
+            .find(|t| t.slug == team)
+            .unwrap_or_else(|| panic!("not in {team}"))
+            .plan;
+        eprintln!("e2e: {} in {team} ({plan:?})", me.email);
+        // Publish: v1, unchanged, v2.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("a.yaml"),
+            "request:\n  name: A\n  url: https://api.example.com/a\n  method: GET\n",
+        )
+        .unwrap();
+        let req = || {
+            curl_runner_cloud_client::publish::check(dir.path(), Some(&slug))
+                .target
+                .expect("a clean folder")
+                .request(None)
+        };
+        assert_eq!(block_on(b.publish(&team, &slug, req())).unwrap().version, 1);
+        let again = block_on(b.publish(&team, &slug, req())).unwrap();
+        assert_eq!(again.version, 1);
+        std::fs::write(
+            dir.path().join("a.yaml"),
+            "request:\n  name: A\n  url: https://api.example.com/a\n  method: POST\n",
+        )
+        .unwrap();
+        assert_eq!(block_on(b.publish(&team, &slug, req())).unwrap().version, 2);
+        let remote = block_on(b.remote_collection(&team, &slug))
+            .unwrap()
+            .unwrap();
+        assert_eq!(remote.current.unwrap().number, 2);
+        eprintln!("e2e: published v1, unchanged, v2");
+        // Share: off by default, public, link reset and expiry.
+        let s = block_on(b.team_share(&team, &slug)).unwrap();
+        assert_eq!(s.access, LinkAccess::Off);
+        let change = |c: ShareChange| block_on(b.change_team_share(&team, &slug, c));
+        let s = change(ShareChange {
+            access: Some(LinkAccess::Public),
+            expires_in_days: Some(Some(7)),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(s.access, LinkAccess::Public);
+        assert!(s.expires_at.is_some());
+        let reset = change(ShareChange {
+            reset_link: true,
+            expires_in_days: Some(None),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_ne!(reset.link, s.link);
+        assert_eq!(reset.expires_at, None);
+        eprintln!("e2e: public, expiry, reset ok");
+        // Listing needs a description: this collection has none.
+        let refused = change(ShareChange {
+            listed: Some(true),
+            ..Default::default()
+        });
+        assert!(
+            matches!(refused, Err(BackendError::Invalid(_))),
+            "{refused:?}"
+        );
+        // As people do it: the description in curl-runner.yaml, published.
+        std::fs::write(
+            dir.path().join("curl-runner.yaml"),
+            format!("cloud:\n  collection: {slug}\n  description: An e2e collection\n"),
+        )
+        .unwrap();
+        assert_eq!(block_on(b.publish(&team, &slug, req())).unwrap().version, 3);
+        let listed = change(ShareChange {
+            listed: Some(true),
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(listed.listed);
+        assert_eq!(listed.description.as_deref(), Some("An e2e collection"));
+        eprintln!("e2e: listing refused without a description, listed with one");
+        // Restricted: needs the Team plan.
+        let r = change(ShareChange {
+            access: Some(LinkAccess::Restricted),
+            ..Default::default()
+        });
+        if plan == curl_runner_cloud_proto::Plan::Team {
+            assert_eq!(r.unwrap().access, LinkAccess::Restricted);
+            let e = block_on(b.add_share_entry(&team, &slug, "*@example.com", false)).unwrap();
+            assert_eq!(e.kind, "domain");
+            assert!(matches!(
+                block_on(b.add_share_entry(&team, &slug, "nope", false)),
+                Err(BackendError::Invalid(_))
+            ));
+            assert_eq!(
+                block_on(b.team_share(&team, &slug)).unwrap().entries.len(),
+                1
+            );
+            block_on(b.remove_share_entry(&team, &slug, "*@example.com")).unwrap();
+            assert!(
+                block_on(b.team_share(&team, &slug))
+                    .unwrap()
+                    .entries
+                    .is_empty()
+            );
+            eprintln!("e2e: restricted, add/reject/remove ok");
+        } else {
+            assert!(matches!(r, Err(BackendError::PlanLimit(_))), "{r:?}");
+            eprintln!("e2e: restricted refused on Free, as designed");
+        }
+    };
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+    cleanup();
+    if let Err(e) = outcome {
+        std::panic::resume_unwind(e);
+    }
+}
+
+#[test]
+fn sync_requests_send_text_only_for_changes_and_skip_legacy_bases() {
+    use crate::model::backend::legacy_hash;
+    let same = SyncFile::new("rates/get.yaml", "a: 1\n");
+    let same_base = Some(same.hash.clone());
+    let local = [
+        same.with_base(same_base),
+        SyncFile::new("new.yaml", "n: 1\n"),
+        SyncFile::new("old.yaml", "o: 2\n").with_base(Some(legacy_hash("o: 1\n"))),
+    ];
+    let deleted = [
+        SyncDeletion {
+            rel: "gone.yaml".into(),
+            base: SyncFile::hash_of("g: 1\n"),
+        },
+        SyncDeletion {
+            rel: "legacy.yaml".into(),
+            base: legacy_hash("l: 1\n"),
+        },
+    ];
+    let (req, texts) = sync_request(&local, &deleted);
+    assert_eq!(req.files[0].path, "rates/get.yaml");
+    assert_eq!(req.files[0].text, None, "unchanged since its base");
+    assert_eq!(req.files[1].text.as_deref(), Some("n: 1\n"));
+    assert_eq!(req.files[2].base, None, "a legacy base is unknown here");
+    assert!(req.files[2].text.is_some());
+    assert_eq!(
+        req.deleted
+            .iter()
+            .map(|d| d.path.as_str())
+            .collect::<Vec<_>>(),
+        ["gone.yaml"]
+    );
+    assert_eq!(texts["new.yaml"], "n: 1\n");
+}
+
+#[test]
+fn sync_responses_map_to_reports() {
+    use curl_runner_cloud_proto::sync::{PulledFile, SyncConflict, SyncResponse};
+    let at = chrono::Utc::now();
+    let res = SyncResponse {
+        version: 3,
+        pushed: vec!["a.yaml".into()],
+        pulled: vec![PulledFile {
+            path: "b/c.yaml".into(),
+            hash: SyncFile::hash_of("c"),
+            text: "c".into(),
+        }],
+        conflicts: vec![
+            SyncConflict {
+                path: "mine.yaml".into(),
+                server_hash: Some(SyncFile::hash_of("theirs")),
+                server_text: Some("theirs".into()),
+                server_author: "sam@acme.dev".into(),
+                server_at: at,
+                deleted: false,
+            },
+            SyncConflict {
+                path: "deleted-here.yaml".into(),
+                server_hash: Some(SyncFile::hash_of("x")),
+                server_text: Some("x".into()),
+                server_author: "sam@acme.dev".into(),
+                server_at: at,
+                deleted: false,
+            },
+        ],
+        deleted: vec!["old.yaml".into()],
+    };
+    let texts = std::collections::HashMap::from([("mine.yaml".to_string(), "mine".to_string())]);
+    let r = sync_report(res, &texts);
+    assert_eq!(r.pushed, 1);
+    assert_eq!(r.pulled[0].rel, std::path::PathBuf::from("b/c.yaml"));
+    assert_eq!(r.conflicts[0].local, "mine");
+    assert_eq!(r.conflicts[0].server, "theirs");
+    assert!(!r.conflicts[0].local_deleted);
+    assert!(r.conflicts[1].local_deleted);
+    assert_eq!(r.deleted, [std::path::PathBuf::from("old.yaml")]);
+}
+
+/// Sync against a running server (a self-hosted one, or Cloud with a test
+/// team): `CURL_RUNNER_E2E_SERVER`, `_TOKEN` (a `crs_` session) and `_TEAM`.
+#[test]
+#[ignore = "needs a live server"]
+fn e2e_sync_against_a_live_server() {
+    let env = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("set {k}"));
+    let (server, token, team) = (
+        env("CURL_RUNNER_E2E_SERVER"),
+        env("CURL_RUNNER_E2E_TOKEN"),
+        env("CURL_RUNNER_E2E_TEAM"),
+    );
+    let slug = format!(
+        "studio-sync-e2e-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    );
+    let (b, sessions) = backend(None);
+    block_on(b.set_server(own(&server))).unwrap();
+    sessions.set(&key(&server), &token).unwrap();
+    let client = Client::new(&key(&server), Some(token.clone()));
+    let cleanup = || {
+        let _ = client.send(
+            "DELETE",
+            &format!("/v1/teams/{team}/collections/{slug}"),
+            None,
+            false,
+        );
+    };
+    let run = || {
+        block_on(b.create_collection(&team, &slug, "Studio sync e2e (safe to delete)")).unwrap();
+        let listed = block_on(b.team_collections(&team)).unwrap();
+        let row = listed.iter().find(|c| c.slug == slug).expect("listed");
+        assert_eq!(row.source, CollectionSource::Cloud);
+        assert_eq!(row.name, "Studio sync e2e (safe to delete)");
+        let link = crate::model::publish::CloudLink {
+            server: key(&server),
+            team: team.clone(),
+            slug: slug.clone(),
+        };
+        let k = CollectionKey {
+            id: "e2e".into(),
+            name: "e2e".into(),
+            cloud: Some(link),
+        };
+        // Mac A pushes; Mac B, with nothing, pulls.
+        let a1 = SyncFile::new("a.yaml", "a: 1\n");
+        let r = block_on(b.sync(&k, std::slice::from_ref(&a1), &[])).unwrap();
+        assert_eq!(r.pushed, 1);
+        let r = block_on(b.sync(&k, &[], &[])).unwrap();
+        assert_eq!(r.pulled.len(), 1);
+        assert_eq!(r.pulled[0].text, "a: 1\n");
+        // B edits from that base; A's unchanged copy pulls it.
+        let b2 = SyncFile::new("a.yaml", "a: 2\n").with_base(Some(a1.hash.clone()));
+        assert_eq!(block_on(b.sync(&k, &[b2], &[])).unwrap().pushed, 1);
+        let a_same = a1.clone().with_base(Some(a1.hash.clone()));
+        let r = block_on(b.sync(&k, &[a_same], &[])).unwrap();
+        assert_eq!(r.pulled[0].text, "a: 2\n");
+        // A edits from the old base: a conflict, with B's text.
+        let a3 = SyncFile::new("a.yaml", "a: 3\n").with_base(Some(a1.hash.clone()));
+        let r = block_on(b.sync(&k, &[a3], &[])).unwrap();
+        assert_eq!(r.conflicts.len(), 1);
+        assert_eq!(r.conflicts[0].server, "a: 2\n");
+        assert_eq!(r.conflicts[0].local, "a: 3\n");
+        eprintln!(
+            "e2e: push, pull, conflict by {}",
+            r.conflicts[0].server_author
+        );
+    };
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+    cleanup();
+    if let Err(e) = outcome {
+        std::panic::resume_unwind(e);
+    }
 }

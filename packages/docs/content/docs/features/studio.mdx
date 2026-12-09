@@ -6,7 +6,7 @@ description: "curl-runner studio is a macOS app for your YAML request files: liv
 curl-runner studio is a macOS desktop app for the request files you already have. It opens a folder of YAML as a collection, validates as you type, runs one request or the whole collection, and shows every check, retry and timing.
 
 <Callout type="info" title="Preview">
-The studio is a preview. It works fully on local YAML files. Sign in to [curl-runner Cloud](/docs/features/cloud) to open collections teams share with you. Sharing and sync from the studio are coming soon.
+The studio is a preview. It works fully on local YAML files. Sign in to [curl-runner Cloud](/docs/features/cloud) to publish and share your collections and open the ones teams share with you. Two-way sync from the studio is coming soon.
 </Callout>
 
 ## Install [#install]
@@ -90,6 +90,35 @@ Runs are kept on your machine for 30 days. Pick one to compare it with the run b
 
 ## Sharing and sync [#sharing]
 
-Sign in from the title bar or **Settings › Accounts & sync**, with curl-runner Cloud or a [self-hosted server](/docs/self-hosting). Your account shows in the title bar and the status bar. To open a collection someone shared with you, use **Open in curl-runner studio** on its page, or paste the link with ⌘L.
+Sign in from the title bar or **Settings › Accounts & sync**, with curl-runner Cloud or a [self-hosted server](/docs/self-hosting). The avatar in the title bar shows your account and your teams; the status bar names the server. To open a collection someone shared with you, use **Open in curl-runner studio** on its page, or paste the link with ⌘L.
 
-Sharing your own collections and syncing them both ways are coming soon. Until then, publish with [`curl-runner publish`](/docs/features/cloud).
+### Publish [#publish]
+
+**Publish**, at the foot of the sidebar or in the palette (⌘K), does what [`curl-runner publish`](/docs/features/cloud) does, signed in as you. The first time, pick the team and the collection's name (suggested from the folder). The studio runs the same checks as the CLI on your Mac, YAML errors and secret values in the files included, and sends nothing until they pass. `.env*`, dotfiles and anything in `.gitignore` stay out.
+
+Leave **Save the name and description to curl-runner.yaml** on to write a `cloud:` block, so CI publishes to the same collection. After that, Publish asks nothing. The sidebar foot says where the folder stands: **Published v14 · 2 hours ago**, or **3 files not published** when the folder has changed since.
+
+### Share [#share]
+
+Once a folder is published, **Share** (at the foot of the sidebar, in the palette, or the title bar's **Shared · N**) sets who else can open it, the same settings as the dashboard's Sharing page:
+
+- **Off**: only your team.
+- **Public**: anyone with the link, no account needed.
+- **Restricted** (Team plan): only the people on the list, after they sign in. Add an email or a whole domain like `*@globex.com`, and optionally email them the link.
+
+On curl-runner Cloud, a public collection can also be listed in the [gallery](/collections) with **List in the gallery**. It needs a description first: write it right there, or publish one in the `cloud:` block. Making it Off or Restricted takes it out.
+
+Copy or reset the link, and set it to expire in 7 or 30 days. Moving a public collection to Restricted asks first, since people using the link who aren't on the list stop getting updates. What people fill in is the `inputs` of the `cloud:` block in `curl-runner.yaml`; values and your Keychain never leave your Mac.
+
+### Sync with your team [#sync]
+
+The first time you put a folder on Cloud, pick how it stays up to date:
+
+- **Publish versions**: the folder is the source. You publish from the studio or from CI. This is the default in a git repo.
+- **Sync with my team**: Cloud is the source. Teammates open it in their studio, and every save syncs both ways. Outside a git repo the sidebar's button reads **Put on Cloud** and this is the default.
+
+A synced collection's sidebar foot shows its state (**Synced just now**, **Offline · 3 changes waiting**, **1 conflict · Resolve**) and the last change, such as `v27 · sam@acme.dev edited 1 h ago`. Your saves go up a moment later. Teammates' changes come down on open, on **Sync now**, and at the interval in **Settings › Accounts & sync › Check for team changes** (1, 5 or 15 minutes, or only on open). When a file changed on both sides, the conflict screen shows both versions and asks which to keep.
+
+To open a team's synced collection on another Mac, use **Open from Cloud…** in the palette, the Welcome screen, or a team in the account menu. It makes a folder under `~/curl-runner/{team}` (or one you pick) and syncs it. Collections published from files are listed but open from their repo.
+
+Team owners can switch a collection between Publish and Sync in its settings (**General › Cloud**) or on the dashboard. Switching to Sync makes CI publishes fail; switching to Publish stops syncing for everyone.

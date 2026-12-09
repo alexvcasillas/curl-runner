@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { normalizeEntry } from '@/lib/access-entry';
 import { cx } from '@/lib/cx';
+import { galleryUrl } from '@/lib/routes';
 import { absoluteTime } from '@/lib/time';
 import type { AccessMode, Plan, Share } from '@/lib/types';
 import { Avatar } from './Avatar';
@@ -11,15 +12,26 @@ import { Card, CardBody, CardFooter, CardTitle } from './Card';
 import { Checkbox } from './Checkbox';
 import { ConfirmDialog } from './ConfirmDialog';
 import { Field } from './Field';
+import { inputClasses } from './field-styles';
 import { LockIcon } from './icons';
 import { Notice } from './Notice';
 import { Pill } from './Pill';
 import { RadioCard } from './RadioCard';
 import { RestrictedUpsell } from './RestrictedUpsell';
 import { Select } from './Select';
+import { Switch } from './Switch';
 
 type Result = { ok: true; share: Share } | { ok: false; message: string };
-type Patch = { access?: AccessMode; expires_in_days?: number | null; reset_link?: boolean };
+type Patch = {
+  access?: AccessMode;
+  expires_in_days?: number | null;
+  reset_link?: boolean;
+  listed?: boolean;
+  description?: string;
+};
+
+/** The gallery description's limit, as the server's. */
+const MAX_DESCRIPTION = 500;
 
 const DAY = 86_400_000;
 
@@ -71,6 +83,7 @@ function kindLabel(entry: Share['entries'][number]): string {
 /** Access mode, the share link and the access list for one collection. */
 export function SharePanel({
   team,
+  slug,
   teamName,
   name,
   plan,
@@ -82,6 +95,7 @@ export function SharePanel({
   onRemove,
 }: {
   team: string;
+  slug: string;
   teamName: string;
   name: string;
   plan: Plan;
@@ -112,12 +126,28 @@ export function SharePanel({
   const peopleId = useId();
   const whoId = useId();
   const linkTitleId = useId();
+  const galleryTitleId = useId();
+  const switchId = useId();
+  const hintId = useId();
 
   useEffect(() => () => clearTimeout(timer.current), []);
 
   const { access } = share;
   const off = access === 'off';
   const free = plan === 'free';
+  const listed = share.listed === true;
+  const described = Boolean(share.description?.trim());
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState('');
+  const descriptionId = useId();
+  const draftLength = draft.trim().length;
+  const draftOk = draftLength > 0 && draftLength <= MAX_DESCRIPTION;
+
+  async function saveDescription() {
+    if (draftOk && (await patch({ description: draft.trim() }))) {
+      setEditing(false);
+    }
+  }
 
   /** Runs a PATCH. Returns whether it worked. */
   async function patch(body: Patch): Promise<boolean> {
@@ -383,6 +413,112 @@ export function SharePanel({
           </span>
         </CardFooter>
       </Card>
+
+      {access === 'public' ? (
+        <Card aria-labelledby={galleryTitleId}>
+          <CardBody className="gap-2">
+            <CardTitle id={galleryTitleId}>Public gallery</CardTitle>
+            <div className="flex items-start gap-3">
+              <Switch
+                id={switchId}
+                checked={listed}
+                disabled={busy || (!described && !listed)}
+                onChange={(next) => void patch({ listed: next })}
+                aria-labelledby={`${switchId}-label`}
+                aria-describedby={hintId}
+              />
+              <div className="flex min-w-0 flex-1 flex-col justify-center gap-1 py-[10px]">
+                <label
+                  id={`${switchId}-label`}
+                  htmlFor={switchId}
+                  className="font-medium leading-6"
+                >
+                  List {name} in the gallery
+                </label>
+                {described && !editing ? (
+                  <p className="m-0 text-fg-muted leading-normal">
+                    {share.description}{' '}
+                    <button
+                      type="button"
+                      className="text-blue hover:text-blue-hover"
+                      onClick={() => {
+                        setDraft(share.description ?? '');
+                        setEditing(true);
+                      }}
+                    >
+                      Edit
+                    </button>
+                  </p>
+                ) : null}
+                <p id={hintId} className="m-0 text-fg-muted leading-normal">
+                  {described ? (
+                    <>
+                      Anyone can find it on curl-runner.com: the name, description, {teamName}, the
+                      requests and their YAML. Variable values never are.
+                      {listed ? (
+                        <>
+                          {' '}
+                          <a
+                            href={galleryUrl(team, slug)}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-blue hover:text-blue-hover"
+                          >
+                            View it on curl-runner.com
+                          </a>
+                        </>
+                      ) : null}
+                    </>
+                  ) : (
+                    'Add a description first. It’s the summary people read on curl-runner.com/collections.'
+                  )}
+                </p>
+                {!described || editing ? (
+                  <div className="flex flex-col gap-1.5">
+                    <label htmlFor={descriptionId} className="sr-only">
+                      Description
+                    </label>
+                    <textarea
+                      id={descriptionId}
+                      rows={3}
+                      value={draft}
+                      onChange={(e) => setDraft(e.target.value)}
+                      placeholder="What these requests are for, in a sentence or two"
+                      className={inputClasses(
+                        draftLength > MAX_DESCRIPTION,
+                        'h-auto resize-y py-2 leading-normal',
+                      )}
+                    />
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={cx(
+                          'flex-1 text-[12px]',
+                          draftLength > MAX_DESCRIPTION ? 'text-danger' : 'text-fg-subtle',
+                        )}
+                      >
+                        {draftLength} / {MAX_DESCRIPTION}
+                      </span>
+                      {editing ? (
+                        <Button size="sm" onClick={() => setEditing(false)} disabled={busy}>
+                          Cancel
+                        </Button>
+                      ) : null}
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        onClick={() => void saveDescription()}
+                        disabled={!draftOk || busy}
+                      >
+                        Save description
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          </CardBody>
+        </Card>
+      ) : null}
 
       {access === 'restricted' ? (
         <Card aria-labelledby={peopleId}>

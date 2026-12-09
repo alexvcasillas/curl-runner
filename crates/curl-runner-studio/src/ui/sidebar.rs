@@ -262,13 +262,8 @@ impl Workspace {
             .pr(px(12.))
             .pb(px(8.))
             .pl(px(16.))
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(color("text-secondary"))
-                    .child("Collections"),
-            );
+            .gap(px(8.))
+            .child(self.render_switcher(cx));
         let column = div()
             .id("sidebar")
             .flex()
@@ -309,14 +304,12 @@ impl Workspace {
                 rows.into_iter()
                     .enumerate()
                     .map(|(ix, row)| self.render_row(ix, row, active.as_deref(), cx)),
-            )
-            .children(self.render_other_collections(cx));
+            );
 
         if received {
             // The ReadOnly board: the shared name, no filter; the foot says
             // when the owner last changed it. The copy takes edits: New
             // request as for any collection.
-            let title = self.collection_title().unwrap_or_default();
             return column
                 .child(
                     div()
@@ -329,19 +322,8 @@ impl Workspace {
                         .pr(px(12.))
                         .pb(px(8.))
                         .pl(px(16.))
-                        .child(
-                            div()
-                                .id("sidebar-title")
-                                .role(Role::Label)
-                                .test_support()
-                                .aria_label(title.clone())
-                                .min_w_0()
-                                .text_ellipsis()
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(color("text-secondary"))
-                                .child(title),
-                        )
+                        .gap(px(8.))
+                        .child(self.render_switcher(cx))
                         .child(new_request_button(cx)),
                 )
                 .child(tree)
@@ -700,13 +682,26 @@ impl Workspace {
     /// conflicts, `1 conflict · Resolve`; signed out, `Local only`. Share
     /// is disabled signed out (`Sign in to share`) and offline (`Go online
     /// to share`).
-    fn render_sync_footer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_sync_footer(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.publish_applies() && !self.cloud_synced() {
+            return self.render_publish_footer(cx).into_any_element();
+        }
         let line = self.sync_line();
         let text = if crate::features::SERVER {
             line.text(chrono::Utc::now())
         } else {
             WORKING_LOCALLY.into()
         };
+        // A synced Cloud collection's version and who changed it last.
+        let detail = self
+            .publish
+            .latest
+            .as_ref()
+            .filter(|_| self.cloud_synced() && matches!(line, SyncLine::Synced(_)))
+            .map(|v| {
+                let me = self.backend.account().map(|a| a.email);
+                crate::model::publish::synced_detail(v, me.as_deref(), chrono::Utc::now())
+            });
         let share = div()
             .id("sidebar-share")
             .role(Role::Button)
@@ -736,7 +731,14 @@ impl Workspace {
                 .text_color(color("text-primary"))
                 .cursor_pointer()
                 .hover(|s| s.bg(color("surface-100")))
-                .on_click(cx.listener(|this, _, window, cx| this.open_share(window, cx)))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    // A team collection shares from its Cloud settings.
+                    if this.cloud_synced() {
+                        this.open_team_share(window, cx);
+                    } else {
+                        this.open_share(window, cx);
+                    }
+                }))
         };
         let resolve = matches!(line, SyncLine::Conflicts(_)).then(|| {
             div()
@@ -771,142 +773,47 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .items_center()
-                    .gap(px(4.))
+                    .flex_col()
                     .line_height(relative(1.4))
                     .child(
                         div()
-                            .id("sidebar-sync-status")
-                            .role(Role::Status)
-                            .test_support()
-                            .aria_label(text.clone())
-                            .min_w_0()
-                            .text_ellipsis()
-                            .text_color(color(line.text_color()))
-                            .child(text),
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .id("sidebar-sync-status")
+                                    .role(Role::Status)
+                                    .test_support()
+                                    .aria_label(text.clone())
+                                    .min_w_0()
+                                    .text_ellipsis()
+                                    .text_color(color(line.text_color()))
+                                    .child(text),
+                            )
+                            .when_some(resolve, |d, resolve| d.child("·").child(resolve)),
                     )
-                    .when_some(resolve, |d, resolve| d.child("·").child(resolve)),
+                    // A synced Cloud collection: `v27 · Sam edited 1 h ago`.
+                    .when_some(detail, |d, detail| {
+                        d.child(
+                            div()
+                                .id("sidebar-sync-detail")
+                                .test_support()
+                                .aria_label(detail.clone())
+                                .min_w_0()
+                                .text_ellipsis()
+                                .text_color(color("text-tertiary"))
+                                .child(detail),
+                        )
+                    }),
             )
             .when(!crate::features::SERVER, |d| d.child(sync_soon_pill()))
             .child(share)
+            .into_any_element()
     }
 }
 
 impl Workspace {
-    /// Below the tree: `Shared with me` (each received copy, `Shared`;
-    /// the Main board), or, in a received copy, `My collections` (the
-    /// recent folders that are not received copies; the ReadOnly board).
-    fn render_other_collections(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        // Received copies need the server; one left by an earlier build
-        // stays an ordinary folder.
-        if !crate::features::SERVER {
-            return None;
-        }
-        let root = self.state.collection.as_ref()?.root.clone();
-        let received = &self.received_all;
-        let (heading, rows): (&'static str, Vec<(PathBuf, String, bool)>) =
-            if self.shared_by().is_some() {
-                let rows = self
-                    .recent
-                    .iter()
-                    .filter(|(r, exists)| {
-                        *exists && r.path != root && !received.iter().any(|s| s.root == r.path)
-                    })
-                    .map(|(r, _)| {
-                        let name = r.path.file_name().map_or_else(
-                            || r.path.display().to_string(),
-                            |n| n.to_string_lossy().into_owned(),
-                        );
-                        (r.path.clone(), name, false)
-                    })
-                    .collect();
-                ("My collections", rows)
-            } else {
-                let rows = received
-                    .iter()
-                    .filter(|r| r.root != root)
-                    .map(|r| (r.root.clone(), r.share.name.clone(), true))
-                    .collect();
-                ("Shared with me", rows)
-            };
-        if rows.is_empty() {
-            return None;
-        }
-        let id = SharedString::from(heading.to_lowercase().replace(' ', "-"));
-        Some(
-            div()
-                .id(id)
-                .role(Role::Group)
-                .test_support()
-                .aria_label(heading)
-                .flex()
-                .flex_col()
-                .flex_none()
-                .gap(px(1.))
-                .child(
-                    div()
-                        .h(px(1.))
-                        .mx(px(8.))
-                        .my(px(10.))
-                        .bg(color("border-100")),
-                )
-                .child(
-                    div()
-                        .px(px(8.))
-                        .pb(px(6.))
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(color("text-secondary"))
-                        .child(heading),
-                )
-                .children(
-                    rows.into_iter()
-                        .enumerate()
-                        .map(|(ix, (path, name, pill))| {
-                            div()
-                                .id(SharedString::from(format!("other-collection-{ix}")))
-                                .role(Role::Button)
-                                .test_support()
-                                .aria_label(name.clone())
-                                .flex()
-                                .flex_none()
-                                .items_center()
-                                .gap(px(8.))
-                                .h(px(ROW_HEIGHT))
-                                .px(px(8.))
-                                .rounded(px(6.))
-                                .text_size(px(13.))
-                                .text_color(color(if pill {
-                                    "text-primary"
-                                } else {
-                                    "text-secondary"
-                                }))
-                                .whitespace_nowrap()
-                                .cursor_pointer()
-                                .hover(hover)
-                                .child(chevron(false))
-                                .child(name_cell(name))
-                                .when(pill, |row| {
-                                    row.child(
-                                        div()
-                                            .flex_none()
-                                            .px(px(6.))
-                                            .border_1()
-                                            .border_color(color("border-200"))
-                                            .rounded(px(4.))
-                                            .text_size(px(11.))
-                                            .text_color(color("text-secondary"))
-                                            .child("Shared"),
-                                    )
-                                })
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.switch_to(path.clone(), window, cx)
-                                }))
-                        }),
-                ),
-        )
-    }
-
     /// The ReadOnly board's foot: `Updated 3 days ago` and `Check for
     /// updates`.
     fn render_updates_footer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {

@@ -6,8 +6,9 @@
 //! scrollbar covered the shortcut chips).
 
 use super::app::{
-    Import, NewCollection, NewRequest, OpenEnvironments, OpenFolder, OpenHistory, OpenSettings,
-    OpenSharedLink, ToggleProblems, Walkthrough, mono_font,
+    Import, NewCollection, NewRequest, OpenEnvironments, OpenFolder, OpenFromCloud, OpenHistory,
+    OpenSettings, OpenSharedLink, Publish, ShareCollection, SwitchCollection, ToggleProblems,
+    Walkthrough, mono_font,
 };
 use super::icons::{self, glyph};
 use super::settings_view::AppPage;
@@ -156,6 +157,7 @@ pub enum Target {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PaletteAction {
+    SwitchCollection,
     OpenFolder,
     OpenSharedLink,
     NewRequest,
@@ -166,10 +168,14 @@ pub enum PaletteAction {
     Environments,
     Settings,
     Walkthrough,
+    Publish,
+    Share,
+    OpenFromCloud,
 }
 
 impl PaletteAction {
-    pub const ALL: [PaletteAction; 10] = [
+    pub const ALL: [PaletteAction; 14] = [
+        PaletteAction::SwitchCollection,
         PaletteAction::OpenFolder,
         PaletteAction::OpenSharedLink,
         PaletteAction::NewRequest,
@@ -180,16 +186,27 @@ impl PaletteAction {
         PaletteAction::Environments,
         PaletteAction::Settings,
         PaletteAction::Walkthrough,
+        PaletteAction::Publish,
+        PaletteAction::Share,
+        PaletteAction::OpenFromCloud,
     ];
 
     /// Whether this build lists it: opening a shared link needs the
     /// curl-runner server.
     pub fn listed(self) -> bool {
-        crate::features::SERVER || self != PaletteAction::OpenSharedLink
+        crate::features::SERVER
+            || !matches!(
+                self,
+                PaletteAction::OpenSharedLink
+                    | PaletteAction::Publish
+                    | PaletteAction::Share
+                    | PaletteAction::OpenFromCloud
+            )
     }
 
     fn label(self) -> &'static str {
         match self {
+            PaletteAction::SwitchCollection => "Switch collection…",
             PaletteAction::OpenFolder => "Open folder…",
             PaletteAction::OpenSharedLink => "Open a shared link…",
             PaletteAction::NewRequest => "New request…",
@@ -200,12 +217,16 @@ impl PaletteAction {
             PaletteAction::Environments => "Environments…",
             PaletteAction::Settings => "Settings…",
             PaletteAction::Walkthrough => "Run the walkthrough",
+            PaletteAction::Publish => "Publish",
+            PaletteAction::Share => "Share…",
+            PaletteAction::OpenFromCloud => "Open from Cloud…",
         }
     }
 
     /// The row's leading glyph.
     pub fn icon(self) -> &'static str {
         match self {
+            PaletteAction::SwitchCollection => icons::FOLDER,
             PaletteAction::OpenFolder => icons::FOLDER_OPEN,
             PaletteAction::OpenSharedLink => icons::LINK,
             PaletteAction::NewRequest => icons::FILE_PLUS,
@@ -216,12 +237,16 @@ impl PaletteAction {
             PaletteAction::Environments => icons::KEY,
             PaletteAction::Settings => icons::GENERAL,
             PaletteAction::Walkthrough => icons::PLAY,
+            PaletteAction::Publish => icons::CLOUD,
+            PaletteAction::Share => icons::SHARE,
+            PaletteAction::OpenFromCloud => icons::CLOUD_DOWN,
         }
     }
 
     /// The studio action, for its shortcut.
     fn action(self) -> Box<dyn Action> {
         match self {
+            PaletteAction::SwitchCollection => Box::new(SwitchCollection),
             PaletteAction::OpenFolder => Box::new(OpenFolder),
             PaletteAction::OpenSharedLink => Box::new(OpenSharedLink),
             PaletteAction::NewRequest => Box::new(NewRequest),
@@ -232,6 +257,9 @@ impl PaletteAction {
             PaletteAction::Environments => Box::new(OpenEnvironments),
             PaletteAction::Settings => Box::new(OpenSettings),
             PaletteAction::Walkthrough => Box::new(Walkthrough),
+            PaletteAction::Publish => Box::new(Publish),
+            PaletteAction::Share => Box::new(ShareCollection),
+            PaletteAction::OpenFromCloud => Box::new(OpenFromCloud),
         }
     }
 }
@@ -468,6 +496,7 @@ impl Palette {
                     ws.open_file(&rel_path, window, cx);
                 }
                 Target::Folder { path } => ws.reveal_folder(&path, cx),
+                Target::Action(PaletteAction::SwitchCollection) => ws.toggle_switcher(cx),
                 Target::Action(PaletteAction::OpenFolder) => ws.open_folder(window, cx),
                 Target::Action(PaletteAction::OpenSharedLink) => {
                     drop(ws.open_shared(None, window, cx));
@@ -484,6 +513,11 @@ impl Palette {
                     ws.open_app_settings(AppPage::General, window, cx)
                 }
                 Target::Action(PaletteAction::Walkthrough) => ws.start_walkthrough(window, cx),
+                Target::Action(PaletteAction::Publish) => ws.start_publish(window, cx),
+                Target::Action(PaletteAction::Share) => ws.share_from_palette(window, cx),
+                Target::Action(PaletteAction::OpenFromCloud) => {
+                    ws.open_from_cloud(None, window, cx)
+                }
             })
             .ok();
     }

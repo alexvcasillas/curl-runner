@@ -13,7 +13,12 @@ use super::{
     ReceivedShare, Role, Server, ShareLink, ShareSettings, ShareUpdate, SharedCollection,
     SharedSnapshot, SharedVar, SignInMethod, SyncDeletion, SyncFile, SyncReport, SyncStatus,
 };
+use super::{
+    BundleFile, CollectionSource, PublishRequest, PublishResponse, RemoteCollection, VersionSummary,
+};
+use super::{ShareChange, ShareEntry, TeamShare};
 use chrono::{DateTime, Days, NaiveDate, Utc};
+use curl_runner_cloud_proto::{GitMeta, PublishStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
@@ -46,6 +51,10 @@ pub struct MockBackend {
     gate: Arc<Gate>,
     /// The sign-ins started and not yet answered (not persisted).
     pending: PendingSignIns,
+    /// Publishes folders (as the real server) instead of syncing them.
+    publishing: bool,
+    /// The next `publish` fails with this (tests and the dev menu).
+    refuse_publish: Mutex<Option<BackendError>>,
 }
 
 /// [`DevControls::hold_updates`]: held, and the answers waiting on it.
@@ -103,6 +112,93 @@ struct State {
     synced: BTreeMap<String, ServerCollection>,
     /// Bumped per generated token.
     seq: u64,
+    /// Published collections, by `team/slug` (publishing mode).
+    published: BTreeMap<String, PublishedCollection>,
+    /// Their sharing, by `team/slug` (publishing mode).
+    team_shares: BTreeMap<String, MockTeamShare>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct MockTeamShare {
+    access: Option<LinkAccess>,
+    listed: bool,
+    token: String,
+    expires_at: Option<DateTime<Utc>>,
+    /// (entry, kind, invited at, opened)
+    entries: Vec<(String, String, DateTime<Utc>, bool)>,
+}
+
+impl MockTeamShare {
+    fn view(&self) -> TeamShare {
+        TeamShare {
+            access: self.access.unwrap_or(LinkAccess::Off),
+            link: format!("https://cloud.curl-runner.com/s/{}", self.token),
+            expires_at: self.expires_at,
+            link_disabled: false,
+            listed: self.listed,
+            description: None,
+            entries: self
+                .entries
+                .iter()
+                .map(|(entry, kind, at, opened)| ShareEntry {
+                    entry: entry.clone(),
+                    kind: kind.clone(),
+                    invited_at: *at,
+                    opened: *opened,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// The server's rule: an email, or `*@domain.tld`.
+fn entry_kind(raw: &str) -> Option<(String, &'static str)> {
+    let entry = raw.trim().to_lowercase();
+    if entry.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let (local, domain) = entry.split_once('@')?;
+    if domain.is_empty() || domain.contains('@') {
+        return None;
+    }
+    if local == "*" {
+        return (domain.contains('.') && domain.split('.').all(|l| !l.is_empty()))
+            .then_some((entry.clone(), "domain"));
+    }
+    (!local.is_empty() && !local.contains('*')).then_some((entry.clone(), "email"))
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct PublishedCollection {
+    source: Option<CollectionSource>,
+    /// From the latest publish that named one.
+    description: Option<String>,
+    versions: Vec<(VersionSummary, Vec<BundleFile>)>,
+}
+
+impl PublishedCollection {
+    fn current(&self) -> Option<&(VersionSummary, Vec<BundleFile>)> {
+        self.versions.last()
+    }
+
+    fn push(&mut self, files: Vec<BundleFile>, publisher: &str, git: Option<GitMeta>) -> u32 {
+        let number = self.versions.len() as u32 + 1;
+        let hash = curl_runner_cloud_proto::bundle_hash(&files);
+        self.versions.push((
+            VersionSummary {
+                number,
+                hash,
+                published_at: Utc::now(),
+                publisher: publisher.to_string(),
+                git,
+                file_count: files.len() as u32,
+            },
+            files,
+        ));
+        number
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -132,7 +228,8 @@ struct ServerCollection {
 #[serde(rename_all = "camelCase")]
 struct ServerFile {
     text: String,
-    hash: u64,
+    #[serde(deserialize_with = "super::stored_hash::one")]
+    hash: String,
     author: String,
     at: DateTime<Utc>,
 }
@@ -153,7 +250,43 @@ impl MockBackend {
             log: Mutex::default(),
             gate: Arc::default(),
             pending: PendingSignIns::default(),
+            publishing: false,
+            refuse_publish: Mutex::default(),
         }
+    }
+
+    /// The mock as the real server behaves today: folders publish, nothing
+    /// syncs (`CURL_RUNNER_STUDIO_MOCK=publish`).
+    pub fn publishing(mut self) -> MockBackend {
+        self.publishing = true;
+        self
+    }
+
+    /// The next publish fails with `err`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn refuse_publish_next(&self, err: BackendError) {
+        *self
+            .refuse_publish
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(err);
+    }
+
+    /// `team/slug` exists on the server with one version of `files`,
+    /// published by `publisher` (`token CI`), syncing from `source`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn seed_collection(
+        &self,
+        team: &str,
+        slug: &str,
+        source: CollectionSource,
+        files: Vec<BundleFile>,
+        publisher: &str,
+    ) {
+        let mut s = self.state();
+        let c = s.published.entry(format!("{team}/{slug}")).or_default();
+        c.source = Some(source);
+        c.push(files, publisher, None);
+        self.save(&s);
     }
 
     /// With `clock` as the time sign-ins expire by (tests).
@@ -260,7 +393,7 @@ fn new_token(id: &str, seq: u64) -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let mut h = SyncFile::hash_of(&format!("{id}:{seq}:{nanos}"));
+    let mut h = crate::model::history::fnv1a(format!("{id}:{seq}:{nanos}").as_bytes());
     let tail: String = (0..6)
         .map(|_| {
             let c = ALPHABET[(h % 62) as usize] as char;
@@ -439,7 +572,7 @@ fn snapshot_of(s: &State, found: &Found<'_>) -> SharedSnapshot {
                     .flat_map(|c| &c.files)
                     .map(|(rel, f)| SyncFile {
                         rel: rel.into(),
-                        hash: f.hash,
+                        hash: f.hash.clone(),
                         text: f.text.clone(),
                         base: None,
                     })
@@ -572,12 +705,331 @@ impl Backend for MockBackend {
         })
     }
 
+    fn team_sync(&self) -> bool {
+        !self.publishing
+    }
+    fn publishes(&self) -> bool {
+        self.publishing
+    }
+    fn remote_collection(&self, team: &str, slug: &str) -> BoxFut<'_, Option<RemoteCollection>> {
+        self.record(format!("remote_collection({team:?}, {slug:?})"));
+        let key = format!("{team}/{slug}");
+        self.call(false, move |s| {
+            online(s)?;
+            account_of(s).ok_or(BackendError::SignedOut)?;
+            Ok(s.published.get(&key).map(|c| RemoteCollection {
+                source: c.source.unwrap_or(CollectionSource::Git),
+                current: c.current().map(|(v, _)| v.clone()),
+            }))
+        })
+    }
+    fn remote_files(&self, team: &str, slug: &str, n: u32) -> BoxFut<'_, Vec<BundleFile>> {
+        let key = format!("{team}/{slug}");
+        self.call(false, move |s| {
+            online(s)?;
+            s.published
+                .get(&key)
+                .and_then(|c| c.versions.get(n.wrapping_sub(1) as usize))
+                .map(|(_, f)| f.clone())
+                .ok_or(BackendError::NotFound)
+        })
+    }
+    fn team_collections(&self, team: &str) -> BoxFut<'_, Vec<super::TeamCollection>> {
+        let prefix = format!("{team}/");
+        self.call(false, move |s| {
+            online(s)?;
+            account_of(s).ok_or(BackendError::SignedOut)?;
+            Ok(s.published
+                .iter()
+                .filter_map(|(k, c)| {
+                    let slug = k.strip_prefix(&prefix)?.to_string();
+                    let current = c.current().map(|(v, _)| v);
+                    Some(super::TeamCollection {
+                        name: slug.clone(),
+                        slug,
+                        source: c.source.unwrap_or(CollectionSource::Git),
+                        version: current.map(|v| v.number),
+                        updated_at: current.map(|v| v.published_at),
+                        publisher: current.map(|v| v.publisher.clone()),
+                    })
+                })
+                .collect())
+        })
+    }
+    fn set_source(&self, team: &str, slug: &str, source: CollectionSource) -> BoxFut<'_, ()> {
+        self.record(format!("set_source({team:?}, {slug:?}, {source:?})"));
+        let (team, slug) = (team.to_string(), slug.to_string());
+        self.call(true, move |s| {
+            online(s)?;
+            let account = account_of(s).ok_or(BackendError::SignedOut)?;
+            let owner = account
+                .teams
+                .iter()
+                .any(|t| t.slug == team && t.role == curl_runner_cloud_proto::Role::Owner);
+            if !owner {
+                return Err(BackendError::Invalid(
+                    "Only team owners can do this.".into(),
+                ));
+            }
+            let c = s
+                .published
+                .get_mut(&format!("{team}/{slug}"))
+                .ok_or(BackendError::NotFound)?;
+            c.source = Some(source);
+            Ok(())
+        })
+    }
+    fn create_collection(&self, team: &str, slug: &str, name: &str) -> BoxFut<'_, ()> {
+        self.record(format!("create_collection({team:?}, {slug:?}, {name:?})"));
+        let (team, slug) = (team.to_string(), slug.to_string());
+        self.call(true, move |s| {
+            online(s)?;
+            let account = account_of(s).ok_or(BackendError::SignedOut)?;
+            if !account.teams.iter().any(|t| t.slug == team) {
+                return Err(BackendError::NotFound);
+            }
+            let key = format!("{team}/{slug}");
+            if s.published.contains_key(&key) {
+                return Err(BackendError::Invalid(format!(
+                    "{slug} already exists in this team."
+                )));
+            }
+            s.published.insert(
+                key,
+                PublishedCollection {
+                    source: Some(CollectionSource::Cloud),
+                    ..PublishedCollection::default()
+                },
+            );
+            Ok(())
+        })
+    }
+    fn publish(
+        &self,
+        team: &str,
+        slug: &str,
+        request: PublishRequest,
+    ) -> BoxFut<'_, PublishResponse> {
+        self.record(format!("publish({team:?}, {slug:?}, {})", request.hash));
+        let refused = self
+            .refuse_publish
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        let (team, slug) = (team.to_string(), slug.to_string());
+        self.call(true, move |s| {
+            online(s)?;
+            if let Some(e) = refused {
+                return Err(e);
+            }
+            let account = account_of(s).ok_or(BackendError::SignedOut)?.clone();
+            if !account.teams.iter().any(|t| t.slug == team) {
+                return Err(BackendError::Invalid(format!(
+                    "You can't publish to {team}. Check that you're still in the team."
+                )));
+            }
+            let c = s.published.entry(format!("{team}/{slug}")).or_default();
+            if c.source == Some(CollectionSource::Cloud) {
+                return Err(BackendError::WrongSource(format!(
+                    "{team}/{slug} syncs from the studio, so it can't be published from a folder."
+                )));
+            }
+            c.source = Some(CollectionSource::Git);
+            if request.description.is_some() {
+                c.description = request.description.clone();
+            }
+            let previous = c.current().map(|(v, f)| (v.clone(), f.clone()));
+            if let Some((v, _)) = previous.as_ref().filter(|(v, _)| v.hash == request.hash) {
+                return Ok(PublishResponse {
+                    collection: slug,
+                    version: v.number,
+                    status: PublishStatus::Unchanged,
+                    changed: Default::default(),
+                });
+            }
+            let changed = curl_runner_cloud_client::publish::diff(
+                &request.files,
+                previous.as_ref().map_or(&[][..], |(_, f)| f),
+            );
+            let version = c.push(request.files, &account.email, request.git);
+            Ok(PublishResponse {
+                collection: slug,
+                version,
+                status: PublishStatus::Created,
+                changed,
+            })
+        })
+    }
+    fn dashboard_url(&self) -> BoxFut<'_, String> {
+        Box::pin(async { Ok("https://cloud.curl-runner.com".to_string()) })
+    }
+    fn team_share(&self, team: &str, slug: &str) -> BoxFut<'_, TeamShare> {
+        self.record(format!("team_share({team:?}, {slug:?})"));
+        let key = format!("{team}/{slug}");
+        self.call(true, move |s| {
+            online(s)?;
+            account_of(s).ok_or(BackendError::SignedOut)?;
+            if !s.published.contains_key(&key) {
+                return Err(BackendError::NotFound);
+            }
+            let seq = s.seq;
+            let share = s
+                .team_shares
+                .entry(key.clone())
+                .or_insert_with(|| MockTeamShare {
+                    token: format!("crsl_mock{seq}"),
+                    ..Default::default()
+                });
+            s.seq += 1;
+            let mut view = share.view();
+            view.description = s.published.get(&key).and_then(|c| c.description.clone());
+            Ok(view)
+        })
+    }
+    fn change_team_share(
+        &self,
+        team: &str,
+        slug: &str,
+        change: ShareChange,
+    ) -> BoxFut<'_, TeamShare> {
+        self.record(format!("change_team_share({team:?}, {slug:?}, {change:?})"));
+        let (team, slug) = (team.to_string(), slug.to_string());
+        self.call(true, move |s| {
+            online(s)?;
+            let account = account_of(s).ok_or(BackendError::SignedOut)?.clone();
+            let free = account
+                .teams
+                .iter()
+                .find(|t| t.slug == team)
+                .is_none_or(|t| t.plan == curl_runner_cloud_proto::Plan::Free);
+            if change.access == Some(LinkAccess::Restricted) && free {
+                return Err(BackendError::PlanLimit(format!(
+                    "Restricted sharing needs the Team plan. Upgrade, or keep {slug} public or off."
+                )));
+            }
+            let seq = s.seq;
+            s.seq += 1;
+            if let Some(d) = &change.description {
+                if d.chars().count() > 500 {
+                    return Err(BackendError::Invalid(
+                        "The description must be at most 500 characters.".into(),
+                    ));
+                }
+                let d = Some(d.trim().to_string()).filter(|d| !d.is_empty());
+                if let Some(c) = s.published.get_mut(&format!("{team}/{slug}")) {
+                    c.description = d.clone();
+                }
+                if d.is_none()
+                    && let Some(share) = s.team_shares.get_mut(&format!("{team}/{slug}"))
+                {
+                    share.listed = false;
+                }
+            }
+            let description = s
+                .published
+                .get(&format!("{team}/{slug}"))
+                .and_then(|c| c.description.clone());
+            let share = s.team_shares.entry(format!("{team}/{slug}")).or_default();
+            if change.listed == Some(true) {
+                let access = change.access.or(share.access).unwrap_or(LinkAccess::Off);
+                if access != LinkAccess::Public {
+                    return Err(BackendError::Invalid(
+                        "Only a public collection can be listed in the gallery. Make it public first."
+                            .into(),
+                    ));
+                }
+                if description.as_deref().is_none_or(|d| d.trim().is_empty()) {
+                    return Err(BackendError::Invalid(
+                        "Add a description to list it in the gallery.".into(),
+                    ));
+                }
+            }
+            if share.token.is_empty() || change.reset_link {
+                share.token = format!("crsl_mock{seq}");
+            }
+            if let Some(a) = change.access {
+                share.access = Some(a);
+                if a != LinkAccess::Public {
+                    share.listed = false;
+                }
+            }
+            if let Some(l) = change.listed {
+                share.listed = l;
+            }
+            if let Some(days) = change.expires_in_days {
+                share.expires_at = days.map(|d| Utc::now() + chrono::Duration::days(i64::from(d)));
+            }
+            let mut view = share.view();
+            view.description = description;
+            Ok(view)
+        })
+    }
+    fn add_share_entry(
+        &self,
+        team: &str,
+        slug: &str,
+        entry: &str,
+        notify: bool,
+    ) -> BoxFut<'_, ShareEntry> {
+        self.record(format!(
+            "add_share_entry({team:?}, {slug:?}, {entry:?}, {notify})"
+        ));
+        let (key, slug, raw) = (
+            format!("{team}/{slug}"),
+            slug.to_string(),
+            entry.to_string(),
+        );
+        self.call(true, move |s| {
+            online(s)?;
+            account_of(s).ok_or(BackendError::SignedOut)?;
+            let share = s.team_shares.entry(key).or_default();
+            if share.access != Some(LinkAccess::Restricted) {
+                return Err(BackendError::Invalid(format!(
+                    "{slug} isn't restricted. Set its access to restricted before adding people."
+                )));
+            }
+            let (entry, kind) = entry_kind(&raw).ok_or_else(|| {
+                BackendError::Invalid(
+                    "An entry is an email like ada@example.com or a domain like *@example.com."
+                        .into(),
+                )
+            })?;
+            share.entries.retain(|e| e.0 != entry);
+            share
+                .entries
+                .push((entry, kind.to_string(), Utc::now(), false));
+            Ok(share.view().entries.pop().expect("just added"))
+        })
+    }
+    fn remove_share_entry(&self, team: &str, slug: &str, entry: &str) -> BoxFut<'_, ()> {
+        self.record(format!("remove_share_entry({team:?}, {slug:?}, {entry:?})"));
+        let (key, entry) = (format!("{team}/{slug}"), entry.to_string());
+        self.call(true, move |s| {
+            online(s)?;
+            if let Some(share) = s.team_shares.get_mut(&key) {
+                share.entries.retain(|e| e.0 != entry);
+            }
+            Ok(())
+        })
+    }
     fn account(&self) -> Option<Account> {
         account_of(&self.state()).cloned()
     }
 
     fn account_on(&self, server: &str) -> Option<Account> {
         self.state().accounts.get(&server_key(server)).cloned()
+    }
+
+    fn refresh_account(&self, server: &str) -> BoxFut<'_, Account> {
+        self.record(format!("refresh_account({server:?})"));
+        let server = server_key(server);
+        self.call(false, move |s| {
+            online(s)?;
+            s.accounts
+                .get(&server)
+                .cloned()
+                .ok_or(BackendError::SignedOut)
+        })
     }
 
     fn lapsed(&self) -> Option<Account> {
@@ -622,7 +1074,7 @@ impl Backend for MockBackend {
     ) -> BoxFut<'_, SyncReport> {
         // Paths and hashes only: the log stays small, and request text is
         // the caller's to check.
-        let files: Vec<_> = local.iter().map(|f| (&f.rel, f.hash, f.base)).collect();
+        let files: Vec<_> = local.iter().map(|f| (&f.rel, &f.hash, &f.base)).collect();
         self.record(format!("sync({collection:?}, {files:?}, {deleted:?})"));
         let (key, local, deleted) = (collection.clone(), local.to_vec(), deleted.to_vec());
         self.call(true, move |s| {
@@ -674,13 +1126,13 @@ impl Backend for MockBackend {
                 }
                 let k = rel_key(&f.rel);
                 if let Some(sf) = col.files.get(&k)
-                    && f.base != Some(sf.hash)
+                    && f.base.as_ref() != Some(&sf.hash)
                 {
-                    if f.base == Some(f.hash) {
+                    if f.base.as_ref() == Some(&f.hash) {
                         // Unchanged here, newer there: pull theirs.
                         report.pulled.push(SyncFile {
                             rel: f.rel.clone(),
-                            hash: sf.hash,
+                            hash: sf.hash.clone(),
                             text: sf.text.clone(),
                             base: None,
                         });
@@ -701,7 +1153,7 @@ impl Backend for MockBackend {
                 }
                 let file = ServerFile {
                     text: f.text.clone(),
-                    hash: f.hash,
+                    hash: f.hash.clone(),
                     author: author.clone(),
                     at: now,
                 };
@@ -952,6 +1404,21 @@ impl Backend for MockBackend {
 }
 
 impl DevControls for MockBackend {
+    #[cfg(test)]
+    fn seed_published(
+        &self,
+        team: &str,
+        slug: &str,
+        source: CollectionSource,
+        files: Vec<BundleFile>,
+        publisher: &str,
+    ) {
+        self.seed_collection(team, slug, source, files, publisher);
+    }
+    #[cfg(test)]
+    fn refuse_next_publish(&self, err: BackendError) {
+        self.refuse_publish_next(err);
+    }
     fn set_offline(&self, on: bool) {
         self.set_toggle(|t| t.offline = on);
     }

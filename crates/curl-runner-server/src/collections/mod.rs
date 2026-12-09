@@ -1,9 +1,11 @@
 //! Collections: listing, source switching, deletion. Publishing lives in
-//! [`publish`], version reads in [`versions`].
+//! [`publish`], studio sync in [`sync`], version reads in [`versions`].
 
 mod access;
+pub(crate) mod gallery;
 mod publish;
 mod share;
+mod sync;
 mod versions;
 
 pub(crate) use access::{SharedWithMe, share_blocked, shared_for, shared_from};
@@ -14,7 +16,7 @@ use axum::http::StatusCode;
 use axum::routing::{get, put};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
-use curl_runner_cloud_proto::{Access, Source};
+use curl_runner_cloud_proto::{Access, GitMeta, Source};
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 use uuid::Uuid;
@@ -29,7 +31,7 @@ use crate::tokens::PublishAuth;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/v1/teams/{team}/collections", get(list))
+        .route("/v1/teams/{team}/collections", get(list).post(sync::create))
         .route(
             "/v1/teams/{team}/collections/{slug}",
             axum::routing::patch(patch).delete(remove),
@@ -48,6 +50,11 @@ pub fn routes() -> Router<AppState> {
             get(versions::files),
         )
         .route(
+            "/v1/teams/{team}/collections/{slug}/sync",
+            // Reads its own body, capped as a publish's.
+            axum::routing::post(sync::sync),
+        )
+        .route(
             "/v1/teams/{team}/collections/{slug}/share",
             get(share::get).patch(share::patch),
         )
@@ -59,6 +66,8 @@ pub fn routes() -> Router<AppState> {
             "/v1/teams/{team}/collections/{slug}/share/entries/{entry}",
             axum::routing::delete(share::remove_entry),
         )
+        .route("/v1/public/collections", get(gallery::list))
+        .route("/v1/public/collections/{team}/{slug}", get(gallery::detail))
         .route("/v1/me/shared", get(access::shared_with_me))
         .route("/v1/shared/{token}", get(access::info))
         .route("/v1/shared/{token}/snapshot", get(access::snapshot))
@@ -83,6 +92,9 @@ struct CollectionBody {
     updated_at: Option<DateTime<Utc>>,
     /// Who published the current version: `token {name}` or an email.
     publisher: Option<String>,
+    /// The current version's git details: the dashboard calls a collection
+    /// published from files `Git` when they're there, `Local files` when not.
+    git: Option<GitMeta>,
 }
 
 #[derive(FromRow)]
@@ -94,6 +106,7 @@ struct CollectionRow {
     current_version: Option<i32>,
     updated_at: Option<DateTime<Utc>>,
     publisher: Option<String>,
+    git: Option<sqlx::types::Json<GitMeta>>,
 }
 
 impl CollectionRow {
@@ -106,6 +119,7 @@ impl CollectionRow {
             current_version: self.current_version,
             updated_at: self.updated_at,
             publisher: self.publisher,
+            git: self.git.map(|g| g.0),
         })
     }
 }
@@ -113,10 +127,10 @@ impl CollectionRow {
 /// `updated_at` and `publisher` are the current version's (`null` before the
 /// first), read from one lateral subquery so a list costs one query.
 const COLLECTION_COLUMNS: &str = "c.slug::text AS slug, c.name, c.source, c.access, c.current_version, \
-     cv.created_at AS updated_at, cv.published_by AS publisher";
+     cv.created_at AS updated_at, cv.published_by AS publisher, cv.git";
 
 /// The current version's row, joined to each collection.
-const CURRENT_VERSION_JOIN: &str = "LEFT JOIN LATERAL (SELECT v.created_at, v.published_by \
+const CURRENT_VERSION_JOIN: &str = "LEFT JOIN LATERAL (SELECT v.created_at, v.published_by, v.git \
      FROM versions v WHERE v.collection_id = c.id AND v.number = c.current_version) cv ON true";
 
 /// Read-only, so a team's publish token may call it as well as a member.
@@ -153,7 +167,8 @@ struct PatchBody {
     source: Option<Source>,
 }
 
-/// Switch a collection's source. The current version is kept either way.
+/// Switch a collection's source; owners only. The current version is kept
+/// either way.
 async fn patch(
     State(state): State<AppState>,
     auth: UserAuth,
@@ -161,6 +176,9 @@ async fn patch(
     ApiJson(body): ApiJson<PatchBody>,
 ) -> Result<Json<CollectionBody>, ApiError> {
     let access = team_access(&state.db, auth.user_id, &team).await?;
+    if body.source.is_some() {
+        access.require_owner()?;
+    }
     let source = body.source.map(source_str);
     let row: Option<CollectionRow> = sqlx::query_as(&format!(
         "WITH c AS (UPDATE collections SET source = COALESCE($3, source) \

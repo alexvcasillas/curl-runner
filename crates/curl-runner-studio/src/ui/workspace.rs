@@ -3,8 +3,9 @@
 
 use super::app::{
     CloseTab, CopyAsCurl, Import, NewCollection, NewRequest, OpenEnvironments, OpenFolder,
-    OpenHistory, OpenPalette, OpenSettings, OpenSharedLink, QuickFix, Rerun, RunActive,
-    RunCollection, RunRequestUnderCursor, SaveFile, Stop, ToggleProblems, Walkthrough, ui_font,
+    OpenFromCloud, OpenHistory, OpenPalette, OpenSettings, OpenSharedLink, Publish, QuickFix,
+    Rerun, RunActive, RunCollection, RunRequestUnderCursor, SaveFile, ShareCollection, Stop,
+    SwitchCollection, ToggleProblems, Walkthrough, ui_font,
 };
 use super::collection_settings::{CollectionSettings, EnvStatus, SettingsEvent, Sharing};
 use super::diagnostic_popover::DiagnosticHover;
@@ -138,6 +139,14 @@ pub struct Workspace {
     /// The collection settings page (Environments), while it is open.
     pub(super) settings_view: Option<Entity<CollectionSettings>>,
     _settings_events: Option<Subscription>,
+    /// The sidebar header's collection switcher.
+    pub(super) switcher: super::switcher::SwitcherState,
+    /// Open from Cloud, while it is open.
+    pub(super) open_cloud_view: Option<WeakEntity<super::open_cloud::OpenCloudView>>,
+    pub(super) _open_cloud_events: Option<Subscription>,
+    /// Where Open from Cloud makes folders instead of the home folder
+    /// (tests).
+    pub(super) cloud_home: Option<std::path::PathBuf>,
     /// The app's settings, as saved.
     pub(super) settings: Settings,
     /// Welcome's Recent list, each with whether its folder is still there.
@@ -192,6 +201,8 @@ pub struct Workspace {
     pub(super) tour_status: crate::model::tour::TourStatus,
     /// The open collection's sync: pending changes, offline, conflicts.
     pub(super) sync: super::sync::SyncState,
+    /// Publishing the open folder: the foot's line and the job.
+    pub(super) publish: super::publish::PublishUi,
     /// The Share dialog, while it is open.
     /// Held by the dialog itself, so any close drops it.
     pub(super) share_view: Option<WeakEntity<super::share_dialog::ShareView>>,
@@ -284,15 +295,9 @@ impl Workspace {
                     this.open_conflicts(window, cx)
                 }
                 StatusBarEvent::Sync => this.sync_now(window, cx),
-                StatusBarEvent::Account => match this.account_state() {
-                    Some(
-                        super::account::AccountState::Connected { .. }
-                        | super::account::AccountState::Expired { .. },
-                    ) => this.toggle_account_menu(cx),
-                    _ => {
-                        this.open_sign_in(None, window, cx);
-                    }
-                },
+                StatusBarEvent::Server => {
+                    this.open_app_settings(super::settings_view::AppPage::Accounts, window, cx)
+                }
             },
         );
         let ws = cx.entity().downgrade();
@@ -333,6 +338,10 @@ impl Workspace {
             notes_saves: 0,
             settings_view: None,
             _settings_events: None,
+            switcher: Default::default(),
+            open_cloud_view: None,
+            _open_cloud_events: None,
+            cloud_home: None,
             settings,
             recent: Vec::new(),
             app_settings: None,
@@ -363,6 +372,7 @@ impl Workspace {
             _tour_events: None,
             tour_status: Default::default(),
             sync: Default::default(),
+            publish: Default::default(),
             share_view: None,
             _share_events: None,
             share_sync: None,
@@ -1482,6 +1492,18 @@ impl Render for Workspace {
                         this.toggle_history(window, cx)
                     }),
                 )
+                .on_action(
+                    cx.listener(|this, _: &Publish, window, cx| this.start_publish(window, cx)),
+                )
+                .on_action(cx.listener(|this, _: &ShareCollection, window, cx| {
+                    this.share_from_palette(window, cx)
+                }))
+                .on_action(
+                    cx.listener(|this, _: &SwitchCollection, _, cx| this.toggle_switcher(cx)),
+                )
+                .on_action(cx.listener(|this, _: &OpenFromCloud, window, cx| {
+                    this.open_from_cloud(None, window, cx)
+                }))
                 .on_action(cx.listener(|this, _: &OpenEnvironments, window, cx| {
                     this.open_settings(window, cx)
                 }))
@@ -1693,9 +1715,16 @@ pub(super) fn edit_notes(
     })
 }
 
+/// Every toast goes through here. A one-line toast's text sits 2px above
+/// gpui-component's type icon (absolute at 18px against 14px of padding):
+/// 16px lines the text up with it, with or without a title.
+pub(in crate::ui) fn push_toast(window: &mut Window, toast: Notification, cx: &mut App) {
+    window.push_notification(toast.py(px(16.)), cx);
+}
+
 pub(super) fn notify_error(message: String, window: &mut Window, cx: &mut App) {
     log::warn!("{message}");
-    window.push_notification(Notification::error(message), cx);
+    crate::ui::workspace::push_toast(window, Notification::error(message), cx);
 }
 
 fn secondary(text: &'static str) -> impl IntoElement {

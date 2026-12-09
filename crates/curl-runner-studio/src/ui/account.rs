@@ -8,7 +8,9 @@ use super::icons::{self, glyph};
 use super::settings_view::AppPage;
 use super::state::Connection;
 use super::workspace::{Workspace, host_of, notify_error};
+use crate::model::backend::TeamRef;
 use crate::model::backend::{Account, Backend, Server, method_label};
+use curl_runner_cloud_proto::{Plan as TeamPlan, Role as TeamRole};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use std::time::{Duration, Instant};
@@ -58,27 +60,29 @@ impl AccountState {
         }
     }
 
-    /// The status bar's line, as (emphasised part, rest):
-    /// `jamie@acme.dev · Cloud`, `Session expired · Sign in again`,
-    /// `Not signed in · Cloud`, `Offline · local files only`. `compact`
-    /// drops the email first.
-    pub fn status_line(&self, compact: bool) -> (Option<String>, String) {
+    /// The status bar's server item: `Cloud`, a self-hosted host, or
+    /// `Offline`. Who is signed in is the avatar's job.
+    pub fn status_text(&self) -> String {
         match self {
-            AccountState::Connected { account, server } if compact => (None, short_name(server)),
-            AccountState::Connected { account, server } => {
-                (Some(account.email.clone()), short_name(server))
-            }
-            AccountState::Expired { .. } => {
-                (Some("Session expired".into()), "Sign in again".into())
-            }
-            AccountState::SignedOut { server } => {
-                (None, format!("Not signed in · {}", short_name(server)))
-            }
-            AccountState::Offline => (None, "Offline · local files only".into()),
+            AccountState::Connected { server, .. }
+            | AccountState::Expired { server, .. }
+            | AccountState::SignedOut { server } => short_name(server),
+            AccountState::Offline => "Offline".into(),
         }
     }
 
-    /// What a screen reader hears for the avatar and the status line.
+    /// What a screen reader hears for the status bar's server item.
+    pub fn status_label(&self) -> String {
+        let name = match self {
+            AccountState::Connected { server, .. }
+            | AccountState::Expired { server, .. }
+            | AccountState::SignedOut { server } => long_name(server),
+            AccountState::Offline => "Offline".into(),
+        };
+        format!("{name}. Open Accounts & sync")
+    }
+
+    /// What a screen reader hears for the avatar.
     pub fn label(&self) -> String {
         match self {
             AccountState::Connected { account, server } => format!(
@@ -145,6 +149,56 @@ pub fn long_name(server: &Server) -> String {
 }
 
 /// `Signed in with GitHub`; the server doesn't always say how.
+/// A team row's trailing text: `Owner · Team`, `Member · Free`.
+fn team_detail(t: &TeamRef) -> String {
+    let role = match t.role {
+        TeamRole::Owner => "Owner",
+        TeamRole::Member => "Member",
+    };
+    let plan = match t.plan {
+        TeamPlan::Free => "Free",
+        TeamPlan::Team => "Team",
+    };
+    format!("{role} · {plan}")
+}
+
+/// One row of the menu's Teams section: initial, name, role and plan.
+fn team_row(t: &TeamRef) -> Div {
+    let detail = team_detail(t);
+    let initial: String = t
+        .name
+        .chars()
+        .next()
+        .map_or_else(|| "?".to_string(), |c| c.to_uppercase().collect());
+    div()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .h(px(36.))
+        .px(px(14.))
+        .text_size(px(12.))
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(20.))
+                .rounded(px(5.))
+                .bg(color("surface-200"))
+                .text_size(px(11.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(initial),
+        )
+        .child(div().flex_1().min_w_0().truncate().child(t.name.clone()))
+        .child(
+            div()
+                .flex_none()
+                .text_color(color("text-tertiary"))
+                .child(detail),
+        )
+}
+
 fn provider_text(a: &Account) -> Option<String> {
     a.provider
         .map(|p| format!("Signed in with {}", method_label(p)))
@@ -295,6 +349,12 @@ impl Workspace {
             _ => unreachable!("the menu needs an account"),
         };
         let expired = matches!(state, AccountState::Expired { .. });
+        // An ended session's teams may be stale: shown once signed in again.
+        let teams = if expired {
+            Vec::new()
+        } else {
+            account.teams.clone()
+        };
         let current = server.url().to_string();
         let others: Vec<(String, Account)> = self
             .backend
@@ -554,6 +614,39 @@ impl Workspace {
             .text_color(color("text-primary"))
             .child(header)
             .child(server_box)
+            .when(!teams.is_empty(), |m| {
+                let rows = teams.iter().enumerate().map(|(i, t)| {
+                    let slug = t.slug.clone();
+                    // Opens the team's collections (Open from Cloud).
+                    team_row(t)
+                        .id(SharedString::from(format!("account-team-{i}")))
+                        .test_support()
+                        .aria_label(format!("{}, {}", t.name, team_detail(t)))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(color("surface-100")))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.toggle_account_menu(cx);
+                            this.open_from_cloud(Some(&slug), window, cx);
+                        }))
+                });
+                m.child(div().h(px(1.)).bg(color("border-100")))
+                    .child(
+                        div()
+                            .id("account-menu-teams")
+                            .role(Role::Heading)
+                            .test_support()
+                            .aria_label("Teams")
+                            .px(px(14.))
+                            .pt(px(10.))
+                            .pb(px(4.))
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(color("text-tertiary"))
+                            .child("Teams"),
+                    )
+                    .children(rows)
+                    .child(div().h(px(6.)))
+            })
             .when(has_others, |m| {
                 m.child(div().h(px(1.)).bg(color("border-100")))
                     .child(
@@ -671,7 +764,10 @@ fn chip_button(id: &'static str, _label: &'static str, primary: bool) -> Statefu
 
 #[cfg(test)]
 mod tests {
-    use super::{AccountState, initials, long_name, provider_text, short_name};
+    use super::{
+        AccountState, TeamPlan, TeamRef, TeamRole, initials, long_name, provider_text, short_name,
+        team_detail,
+    };
     use crate::model::backend::{Account, Server, SignInMethod};
 
     fn acct(name: &str, email: &str) -> Account {
@@ -679,6 +775,7 @@ mod tests {
             name: name.into(),
             email: email.into(),
             provider: None,
+            teams: Vec::new(),
         }
     }
 
@@ -705,37 +802,35 @@ mod tests {
     }
 
     #[test]
-    fn status_lines_by_state() {
+    fn status_item_names_the_server() {
         let a = acct("Jamie Rivera", "jamie@acme.dev");
+        let own = Server::SelfHosted {
+            url: "https://curl.example.com".into(),
+        };
         let connected = AccountState::Connected {
             account: a.clone(),
             server: Server::Cloud,
         };
+        assert_eq!(connected.status_text(), "Cloud");
         assert_eq!(
-            connected.status_line(false),
-            (Some("jamie@acme.dev".into()), "Cloud".into())
+            connected.status_label(),
+            "curl-runner Cloud. Open Accounts & sync"
         );
-        assert_eq!(connected.status_line(true), (None, "Cloud".into()));
         assert_eq!(connected.dot(), "success");
         let expired = AccountState::Expired {
             account: a,
-            server: Server::Cloud,
+            server: own.clone(),
         };
-        assert_eq!(
-            expired.status_line(false),
-            (Some("Session expired".into()), "Sign in again".into())
-        );
+        assert_eq!(expired.status_text(), "curl.example.com");
         assert_eq!(expired.dot(), "warning");
         assert_eq!(
-            AccountState::SignedOut {
-                server: Server::Cloud
-            }
-            .status_line(false),
-            (None, "Not signed in · Cloud".into())
+            AccountState::SignedOut { server: own }.status_text(),
+            "curl.example.com"
         );
+        assert_eq!(AccountState::Offline.status_text(), "Offline");
         assert_eq!(
-            AccountState::Offline.status_line(false),
-            (None, "Offline · local files only".into())
+            AccountState::Offline.status_label(),
+            "Offline. Open Accounts & sync"
         );
     }
 
@@ -754,6 +849,24 @@ mod tests {
         assert_eq!(provider_text(&a), None);
         a.provider = Some(SignInMethod::Github);
         assert_eq!(provider_text(&a).as_deref(), Some("Signed in with GitHub"));
+    }
+
+    #[test]
+    fn team_rows_name_role_and_plan() {
+        let acme = TeamRef {
+            slug: "acme".into(),
+            name: "Acme".into(),
+            role: TeamRole::Owner,
+            plan: TeamPlan::Team,
+        };
+        assert_eq!(team_detail(&acme), "Owner · Team");
+        let beta = TeamRef {
+            slug: "beta".into(),
+            name: "Beta".into(),
+            role: TeamRole::Member,
+            plan: TeamPlan::Free,
+        };
+        assert_eq!(team_detail(&beta), "Member · Free");
     }
 }
 
@@ -845,7 +958,8 @@ mod ui_tests {
         testing::sign_in(&*backend);
         let (window, ws, _state) = open(cx, Connection::Online, backend);
         assert!(shows_in(cx, window, "title-bar", SIGNED_IN));
-        assert!(shows_in(cx, window, "status-bar", SIGNED_IN));
+        // The avatar alone says who: the status bar names the server.
+        assert!(!shows_in(cx, window, "status-bar", SIGNED_IN));
         assert!(!menu_open(cx, &ws));
         click(cx, window, "account-chip");
         assert!(menu_open(cx, &ws));
@@ -855,14 +969,76 @@ mod ui_tests {
             window,
             "curl-runner Cloud, connected. Signed in with GitHub"
         ));
+        assert!(shows(cx, window, "Teams"));
+        assert!(shows(cx, window, "Acme, Owner · Team"));
         assert!(shows(cx, window, "Accounts & sync…"));
         assert!(shows(cx, window, "Sign out of curl-runner Cloud"));
         // Esc closes it.
         cx.simulate_keystrokes(window, "escape");
         assert!(!menu_open(cx, &ws));
-        // The status line opens it too.
-        click(cx, window, "status-account");
-        assert!(menu_open(cx, &ws));
+    }
+
+    #[gpui_kit::test]
+    fn status_server_opens_accounts(cx: &mut TestAppContext) {
+        use super::super::settings_view::AppPage;
+        let backend = test_backend();
+        testing::sign_in(&*backend);
+        let (window, ws, _state) = open(cx, Connection::Online, backend);
+        assert!(shows_in(
+            cx,
+            window,
+            "status-bar",
+            "curl-runner Cloud. Open Accounts & sync"
+        ));
+        click(cx, window, "status-server");
+        assert!(!menu_open(cx, &ws));
+        ws.read_with(cx, |ws, cx| {
+            let view = ws.app_settings.clone().expect("Settings is open");
+            assert_eq!(view.read(cx).page(), AppPage::Accounts);
+        });
+    }
+
+    fn refreshes(backend: &Arc<dyn Backend>) -> usize {
+        let recorded = backend.dev().expect("the mock").recorded();
+        recorded
+            .iter()
+            .filter(|c| c.starts_with("refresh_account("))
+            .count()
+    }
+
+    fn open_accounts(cx: &mut TestAppContext, window: AnyWindowHandle, ws: &Entity<Workspace>) {
+        use super::super::settings_view::AppPage;
+        cx.update_window(window, |_, window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.open_app_settings(AppPage::Accounts, window, cx)
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn opening_accounts_asks_the_server_who_you_are(cx: &mut TestAppContext) {
+        let backend = test_backend();
+        testing::sign_in(&*backend);
+        let (window, ws, _state) = open(cx, Connection::Online, backend.clone());
+        assert_eq!(refreshes(&backend), 0);
+        open_accounts(cx, window, &ws);
+        assert_eq!(refreshes(&backend), 1);
+        // Still signed in, teams and all.
+        assert_eq!(backend.account().unwrap().teams.len(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn offline_or_signed_out_asks_nothing(cx: &mut TestAppContext) {
+        let backend = test_backend();
+        let (window, ws, _state) = open(cx, Connection::Online, backend.clone());
+        open_accounts(cx, window, &ws);
+        let offline = test_backend();
+        testing::sign_in(&*offline);
+        let (window2, ws2, _state2) = open(cx, Connection::Offline, offline.clone());
+        open_accounts(cx, window2, &ws2);
+        assert_eq!((refreshes(&backend), refreshes(&offline)), (0, 0));
     }
 
     #[gpui_kit::test]
@@ -876,7 +1052,12 @@ mod ui_tests {
         assert!(!menu_open(cx, &ws));
         let signed_out = "Not signed in to curl-runner Cloud. Sign in";
         assert!(shows_in(cx, window, "title-bar", signed_out));
-        assert!(shows_in(cx, window, "status-bar", signed_out));
+        assert!(shows_in(
+            cx,
+            window,
+            "status-bar",
+            "curl-runner Cloud. Open Accounts & sync"
+        ));
         // `Sign in` opens the sign-in screen.
         click(cx, window, "account-chip");
         assert!(ws.read_with(cx, |ws, _| ws.sign_in_shown()));
@@ -890,7 +1071,6 @@ mod ui_tests {
         backend.dev().unwrap().expire_session();
         let expired = "Session expired for jamie@acme.dev on curl-runner Cloud. Open account menu";
         assert!(shows_in(cx, window, "title-bar", expired));
-        assert!(shows_in(cx, window, "status-bar", expired));
         click(cx, window, "account-chip");
         assert!(shows(cx, window, "Your curl-runner Cloud session ended"));
         assert!(!shows(cx, window, "Sign out of curl-runner Cloud"));

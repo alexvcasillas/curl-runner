@@ -16,6 +16,7 @@ fn key() -> CollectionKey {
     CollectionKey {
         id: "a1b2c3d4".into(),
         name: "Payments API".into(),
+        cloud: None,
     }
 }
 
@@ -371,7 +372,7 @@ fn sync_pushes_and_reports_pending_counts() {
 
     // Offline: the call fails and the server says only what it has (what
     // waits is the client's to count).
-    let base = |f: &SyncFile| Some(f.hash);
+    let base = |f: &SyncFile| Some(f.hash.clone());
     local[0] =
         SyncFile::new("charges/create.yaml", "request:\n  url: a2\n").with_base(base(&local[0]));
     local[1] =
@@ -503,7 +504,7 @@ fn conflict_next_sync_returns_one_conflict_with_sam_as_author() {
     let mut local: Vec<SyncFile> = local
         .into_iter()
         .map(|f| {
-            let h = f.hash;
+            let h = f.hash.clone();
             f.with_base(Some(h))
         })
         .collect();
@@ -672,6 +673,7 @@ fn no_secret_reaches_backend() {
     let k = CollectionKey {
         id: meta.id.clone(),
         name: "payments".into(),
+        cloud: None,
     };
     // The owner even ticks "Share default" on the secret.
     let ticked = ["BASE_URL".to_string(), "API_TOKEN".to_string()];
@@ -766,7 +768,7 @@ fn an_owned_share_publishes_each_change_as_a_version() {
     let v2_based: Vec<SyncFile> = v2
         .iter()
         .cloned()
-        .map(|f| f.with_base(Some(v1[0].hash)))
+        .map(|f| f.with_base(Some(v1[0].hash.clone())))
         .collect();
     assert_eq!(block_on(b.sync(&owner, &v2_based, &[])).unwrap().pushed, 1);
     assert_eq!(block_on(b.latest_version(&link)), Ok(2));
@@ -1061,4 +1063,147 @@ fn accounts_lists_every_server_signed_in() {
     assert_eq!(servers, [Server::Cloud.url(), own.url()]);
     assert_eq!(accounts[0].1.email, "jamie@acme.dev");
     assert_eq!(accounts[1].1.email, "maria@example.com");
+}
+
+fn bundle(text: &str) -> PublishRequest {
+    let files = vec![BundleFile {
+        path: "a.yaml".into(),
+        text: text.into(),
+    }];
+    PublishRequest {
+        hash: curl_runner_cloud_proto::bundle_hash(&files),
+        files,
+        inputs: Vec::new(),
+        name: None,
+        description: None,
+        git: None,
+    }
+}
+
+#[test]
+fn publishing_mode_publishes_instead_of_syncing() {
+    let b = MockBackend::open(None, Duration::ZERO).publishing();
+    assert!(b.publishes() && !b.team_sync());
+    assert!(!MockBackend::open(None, Duration::ZERO).publishes());
+    assert_eq!(
+        block_on(b.publish("acme", "pay", bundle("x"))).unwrap_err(),
+        BackendError::SignedOut
+    );
+    testing::sign_in(&b);
+    assert_eq!(block_on(b.remote_collection("acme", "pay")).unwrap(), None);
+    let r = block_on(b.publish("acme", "pay", bundle("x"))).unwrap();
+    assert_eq!((r.version, r.status), (1, PublishStatus::Created));
+    assert_eq!(r.changed.added, ["a.yaml"]);
+    let again = block_on(b.publish("acme", "pay", bundle("x"))).unwrap();
+    assert_eq!((again.version, again.status), (1, PublishStatus::Unchanged));
+    let v2 = block_on(b.publish("acme", "pay", bundle("y"))).unwrap();
+    assert_eq!((v2.version, v2.changed.changed.len()), (2, 1));
+    let remote = block_on(b.remote_collection("acme", "pay"))
+        .unwrap()
+        .unwrap();
+    let current = remote.current.unwrap();
+    assert_eq!(
+        (current.number, current.publisher.as_str()),
+        (2, "jamie@acme.dev")
+    );
+    assert_eq!(
+        block_on(b.remote_files("acme", "pay", 1)).unwrap()[0].text,
+        "x"
+    );
+}
+
+#[test]
+fn publishing_refusals() {
+    let b = MockBackend::open(None, Duration::ZERO).publishing();
+    testing::sign_in(&b);
+    assert!(matches!(
+        block_on(b.publish("globex", "pay", bundle("x"))),
+        Err(BackendError::Invalid(_))
+    ));
+    dev(&b).seed_published(
+        "acme",
+        "studio",
+        CollectionSource::Cloud,
+        Vec::new(),
+        "jamie@acme.dev",
+    );
+    assert!(matches!(
+        block_on(b.publish("acme", "studio", bundle("x"))),
+        Err(BackendError::WrongSource(_))
+    ));
+    dev(&b).refuse_next_publish(BackendError::PlanLimit("Upgrade.".into()));
+    assert_eq!(
+        block_on(b.publish("acme", "pay", bundle("x"))).unwrap_err(),
+        BackendError::PlanLimit("Upgrade.".into())
+    );
+    assert!(block_on(b.publish("acme", "pay", bundle("x"))).is_ok());
+}
+
+#[test]
+fn team_sharing_follows_the_server() {
+    let b = MockBackend::open(None, Duration::ZERO).publishing();
+    testing::sign_in(&b);
+    assert_eq!(
+        block_on(b.team_share("acme", "pay")).unwrap_err(),
+        BackendError::NotFound
+    );
+    block_on(b.publish("acme", "pay", bundle("x"))).unwrap();
+    let s = block_on(b.team_share("acme", "pay")).unwrap();
+    assert_eq!((s.access, s.entries.len()), (LinkAccess::Off, 0));
+    // People need Restricted first.
+    assert!(matches!(
+        block_on(b.add_share_entry("acme", "pay", "ada@globex.com", true)),
+        Err(BackendError::Invalid(_))
+    ));
+    let change = |access| ShareChange {
+        access: Some(access),
+        ..Default::default()
+    };
+    block_on(b.change_team_share("acme", "pay", change(LinkAccess::Restricted))).unwrap();
+    let e = block_on(b.add_share_entry("acme", "pay", "*@Globex.com", false)).unwrap();
+    assert_eq!(
+        (e.entry.as_str(), e.kind.as_str()),
+        ("*@globex.com", "domain")
+    );
+    assert!(matches!(
+        block_on(b.add_share_entry("acme", "pay", "globex", false)),
+        Err(BackendError::Invalid(_))
+    ));
+    let before = block_on(b.team_share("acme", "pay")).unwrap();
+    let reset = block_on(b.change_team_share(
+        "acme",
+        "pay",
+        ShareChange {
+            reset_link: true,
+            expires_in_days: Some(Some(7)),
+            ..Default::default()
+        },
+    ))
+    .unwrap();
+    assert_ne!(before.link, reset.link);
+    assert!(reset.expires_at.is_some());
+    block_on(b.remove_share_entry("acme", "pay", "*@globex.com")).unwrap();
+    assert!(
+        block_on(b.team_share("acme", "pay"))
+            .unwrap()
+            .entries
+            .is_empty()
+    );
+}
+
+#[test]
+fn restricted_needs_the_team_plan() {
+    let b = MockBackend::open(None, Duration::ZERO).publishing();
+    testing::sign_in(&b);
+    block_on(b.publish("acme", "pay", bundle("x"))).unwrap();
+    // Jamie's Acme is on Team; a team he isn't in reads as Free.
+    let r = block_on(b.change_team_share(
+        "globex",
+        "pay",
+        ShareChange {
+            access: Some(LinkAccess::Restricted),
+            ..Default::default()
+        },
+    ));
+    assert!(matches!(r, Err(BackendError::PlanLimit(_))));
 }

@@ -1,5 +1,154 @@
 # @curl-runner/cli
 
+## 2.14.0
+
+### Minor Changes
+
+- [#237](https://github.com/alexvcasillas/curl-runner/pull/237) [`5729b97`](https://github.com/alexvcasillas/curl-runner/commit/5729b976f06cf07f8804b503968193bf62dfb2f4) Thanks [@alexvcasillas](https://github.com/alexvcasillas)! - **One switcher for every collection**
+  
+  The sidebar header now names the open collection and switches between all of them.
+  
+  - **New:** click it (or ⌘K › Switch collection…) for **My collections** and **Shared with me** in one menu, plus Open folder, Open from Cloud and Open a shared link.
+  - **New:** right-click a row to reveal it in Finder, remove a folder from the list, or remove a shared copy (its folder and the values you filled in, after asking).
+  - **Improved:** the list under the tree that changed with what was open is gone.
+
+- [#236](https://github.com/alexvcasillas/curl-runner/pull/236) [`c6f48e2`](https://github.com/alexvcasillas/curl-runner/commit/c6f48e2dc86d5434c59cf3637eb7007376663297) Thanks [@alexvcasillas](https://github.com/alexvcasillas)! - **List any public collection in the gallery**
+  
+  A collection that syncs from the studio can now be listed too.
+  
+  - **New:** Share (studio) and Sharing (dashboard) take the gallery description directly: write it, save it, then switch on **List in the gallery**. Edit it any time; clearing it takes the collection out of the gallery.
+  - **Improved:** a publish whose `cloud:` block has a description still sets it, as before.
+
+## 2.13.1
+
+### Patch Changes
+
+- [#234](https://github.com/alexvcasillas/curl-runner/pull/234) [`8d1d77f`](https://github.com/alexvcasillas/curl-runner/commit/8d1d77fb5e6e083aa66bf99e9a9350bf019eeab1) Thanks [@alexvcasillas](https://github.com/alexvcasillas)! - **Studio fixes after 2.13.0**
+  
+  - **Fixed:** `curl-runner.yaml` is checked as a config file: only YAML syntax errors show, not "Missing request(s)".
+  - **Fixed:** adding a shared collection from a link (the website's Open in curl-runner studio) closes the dialog. Before, it could stay open for good with Close doing nothing, and each retry added another copy.
+  - **Fixed:** a one-line toast's icon lines up with its text.
+
+## 2.13.0
+
+### Minor Changes
+
+- [#230](https://github.com/alexvcasillas/curl-runner/pull/230) [`642ea19`](https://github.com/alexvcasillas/curl-runner/commit/642ea19719063bf522e095a1137f134d0be5e5e7) Thanks [@alexvcasillas](https://github.com/alexvcasillas)! - **The studio syncs collections whose source is Cloud**
+  
+  A collection set to sync from the studio now syncs both ways with your team on curl-runner Cloud and self-hosted servers.
+  
+  - **New:** saves go up a moment later, and teammates' changes come down on open and at the interval you pick in Settings › Accounts & sync › Check for team changes (1, 5 or 15 minutes, or only on open).
+  - **New:** a file changed on both sides opens the conflict screen with your teammate's version, who made it and when.
+  - **Improved:** the sidebar foot of a synced collection shows its sync state and opens the collection's Cloud sharing from Share.
+
+- [#233](https://github.com/alexvcasillas/curl-runner/pull/233) [`6b79907`](https://github.com/alexvcasillas/curl-runner/commit/6b79907b4dd9f986ae5908ea935ae0282f7c2584) Thanks [@alexvcasillas](https://github.com/alexvcasillas)! - **Open your team's synced collections on any Mac**
+  
+  Synced collections follow you and your teammates to every studio.
+  
+  - **New:** **Open from Cloud…** (palette, Welcome screen, or a team in the account menu) lists a team's collections and opens a synced one into a folder under `~/curl-runner/{team}` that syncs with it.
+  - **New:** a collection's settings show where it lives on Cloud, and team owners can switch it between publishing and syncing, with the same warnings as the dashboard. Members see the source but can't change it.
+
+- [#231](https://github.com/alexvcasillas/curl-runner/pull/231) [`6cf7383`](https://github.com/alexvcasillas/curl-runner/commit/6cf73830838383a4a00e7c4be91165f89ade4a33) Thanks [@alexvcasillas](https://github.com/alexvcasillas)! - **Publish or sync, your choice**
+  
+  Putting a folder on curl-runner Cloud now asks how it stays up to date.
+  
+  - **New:** pick **Publish versions** (the folder is the source, best in a git repo) or **Sync with my team** (Cloud is the source, every save syncs both ways). Outside a git repo the studio suggests Sync, and the sidebar's button reads **Put on Cloud**.
+  - **Improved:** a synced collection's sidebar foot shows its version and who changed it last, such as `v27 · sam@acme.dev edited 1 h ago`.
+
+## 2.12.0
+
+### Minor Changes
+
+- [#226](https://github.com/alexvcasillas/curl-runner/pull/226) [`42e54c5`](https://github.com/alexvcasillas/curl-runner/commit/42e54c5d00a41f5049473766347e1a20c544a9e4) Thanks [@alexvcasillas](https://github.com/alexvcasillas)! - **List public collections in the gallery from the studio**
+  
+  A public collection on curl-runner Cloud can be listed on curl-runner.com/collections straight from the Share dialog.
+  
+  - **New:** "List in the gallery" under Public in Share, with a link to the collection's page once listed.
+  - **Improved:** without a description the switch says how to add one (the `cloud:` block in `curl-runner.yaml`); Off or Restricted takes the collection out of the gallery.
+
+## 2.11.0
+
+### Minor Changes
+
+- [#221](https://github.com/alexvcasillas/curl-runner/pull/221) [`7cfa309`](https://github.com/alexvcasillas/curl-runner/commit/7cfa30994fe37beaa1c9aab03ccba9a74671dd87) Thanks [@alexvcasillas](https://github.com/alexvcasillas)! - **Share published collections from the studio**
+  
+  Share sets who else can open a published collection, with the same settings as the dashboard's Sharing page.
+  
+  - **New:** Share at the foot of the sidebar, in the palette, and from the title bar's chip ("Shared · 3", "Public").
+  - **New:** Off, Public (anyone with the link) or Restricted (people on the list, after they sign in; Team plan).
+  - **New:** copy, reset and set the link to expire in 7 or 30 days; add people by email or a whole domain like `*@globex.com`, and see who has opened it.
+  - **New:** moving a public collection to Restricted, and resetting the link, ask first. A Free team sees Restricted locked, with Upgrade.
+
+## 2.10.2
+
+### Patch Changes
+
+- [#219](https://github.com/alexvcasillas/curl-runner/pull/219) [`d086efd`](https://github.com/alexvcasillas/curl-runner/commit/d086efdf6d71e6660ff358402bf3bd5b29f36c5d) Thanks [@alexvcasillas](https://github.com/alexvcasillas)! - **Publishing from a git folder records where it came from**
+  
+  The studio sends the folder's git details with each version, as CI does, so Cloud can say where a collection comes from.
+  
+  - **Improved:** a publish from a git repository carries its commit, branch and repository. The sidebar foot and the dashboard show them (`main@4f2a9c1`).
+  - **Improved:** uncommitted changes leave the commit out, and credentials in the remote URL are never sent.
+  - **Improved:** with a commit to show, the sidebar foot reads "2 hours ago · main@4f2a9c1", without who published it.
+
+## 2.10.1
+
+### Patch Changes
+
+- [#217](https://github.com/alexvcasillas/curl-runner/pull/217) [`59f1ec7`](https://github.com/alexvcasillas/curl-runner/commit/59f1ec7df273d9cfb6708f466aaafd34a422ea25) Thanks [@alexvcasillas](https://github.com/alexvcasillas)! - **The publish foot reads in two lines**
+  
+  The sidebar foot says the version on one line and when and by whom on the next.
+  
+  - **Improved:** "Published v14", then "2 hours ago by CI · main@4f2a9c1" below it.
+
+## 2.10.0
+
+### Minor Changes
+
+- [#216](https://github.com/alexvcasillas/curl-runner/pull/216) [`3149488`](https://github.com/alexvcasillas/curl-runner/commit/31494887579a8b476522b32078d7a48df59a1e2e) Thanks [@alexvcasillas](https://github.com/alexvcasillas)! - **Publish to curl-runner Cloud from the studio**
+  
+  The studio publishes a collection folder the way `curl-runner publish` does, signed in as you, and shows where it stands at the foot of the sidebar.
+  
+  - **New:** Publish at the foot of the sidebar and in the palette. The first time, pick the team and the collection's name, suggested from the folder.
+  - **New:** the same checks as the CLI run on your Mac first: YAML errors and secret values in the files stop the publish, each with a link to the file.
+  - **New:** optionally saves the collection's name to `curl-runner.yaml`, so CI publishes to the same collection.
+  - **New:** the sidebar foot shows the published version, who published it and when, and how many files changed since.
+  - **New:** clear refusals for a collection that syncs from the studio, a plan limit (with Upgrade), and an account without a team.
+
+### Patch Changes
+
+- [#214](https://github.com/alexvcasillas/curl-runner/pull/214) [`ee31d7d`](https://github.com/alexvcasillas/curl-runner/commit/ee31d7d7a68d5bb0b2abba6f3cb9a1ae474ab831) Thanks [@alexvcasillas](https://github.com/alexvcasillas)! - **Teams get their own section in the account menu**
+  
+  Each team you're in is listed on its own row, as designed.
+  
+  - **Improved:** the account menu's Teams section shows each team's initial, name, your role and its plan ("Acme · Owner · Team").
+
+## 2.9.0
+
+### Minor Changes
+
+- [#207](https://github.com/alexvcasillas/curl-runner/pull/207) [`481c258`](https://github.com/alexvcasillas/curl-runner/commit/481c258abdd025198181ed583ca75bcde85b6d64) Thanks [@alexvcasillas](https://github.com/alexvcasillas)! - **The studio knows your Cloud teams**
+  
+  The account menu shows the teams you're in, the first step towards publishing from the studio.
+  
+  - **New:** the account menu lists your teams and your role in each ("Owner of Acme").
+  - **Improved:** opening Settings › Accounts & sync checks your account with the server, so a team you just joined shows up.
+
+### Patch Changes
+
+- [#211](https://github.com/alexvcasillas/curl-runner/pull/211) [`c3d4bd8`](https://github.com/alexvcasillas/curl-runner/commit/c3d4bd8335a04c56f48fdb82505a742bc9f2a165) Thanks [@alexvcasillas](https://github.com/alexvcasillas)! - **The status bar names the server, the avatar the account**
+  
+  The status bar no longer repeats the account the title bar's avatar already shows.
+  
+  - **Improved:** the status bar shows only the server (`Cloud`, your server's host, or `Offline`); clicking it opens Settings › Accounts & sync.
+  - **Improved:** it uses the status bar's muted text and brightens on hover.
+
+- [#210](https://github.com/alexvcasillas/curl-runner/pull/210) [`6c2e2ea`](https://github.com/alexvcasillas/curl-runner/commit/6c2e2ea8768fead9355f57cde973e79ed8fb905e) Thanks [@alexvcasillas](https://github.com/alexvcasillas)! - **Sync now no longer looks like it works when it can't**
+  
+  Collections don't sync with curl-runner Cloud yet, so the studio says that instead of showing a button that does nothing.
+  
+  - **Fixed:** on a server that can't sync collections yet, Settings › Accounts & sync reads "Sync is coming soon" and turns Sync now off.
+
 ## 2.8.0
 
 ### Minor Changes

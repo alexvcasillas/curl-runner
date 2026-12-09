@@ -44,6 +44,10 @@ use crate::model::collection_meta::CollectionMeta;
 use crate::model::environments::is_secret;
 use chrono::{DateTime, NaiveDate, Utc};
 use curl_runner_cloud_client::link::{self, Link, LinkError};
+pub use curl_runner_cloud_client::{ShareChange, ShareEntry, TeamShare};
+pub use curl_runner_cloud_proto::{
+    BundleFile, PublishRequest, PublishResponse, Source as CollectionSource, VersionSummary,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -68,6 +72,10 @@ pub enum BackendError {
     Expired,
     /// The input was refused; the text says why.
     Invalid(String),
+    /// Publishing hit the team's plan limit; the server's words.
+    PlanLimit(String),
+    /// The collection syncs from the studio, so a folder can't publish it.
+    WrongSource(String),
     /// A build without the server (`NoServer`).
     #[cfg_attr(feature = "server", allow(dead_code))]
     Unavailable,
@@ -92,7 +100,9 @@ impl fmt::Display for BackendError {
             BackendError::SignedOut => f.write_str("Sign in to sync and share."),
             BackendError::NotFound => f.write_str("This link doesn't work."),
             BackendError::Expired => f.write_str("This link has expired."),
-            BackendError::Invalid(why) => f.write_str(why),
+            BackendError::Invalid(why)
+            | BackendError::PlanLimit(why)
+            | BackendError::WrongSource(why) => f.write_str(why),
             BackendError::Unavailable => {
                 f.write_str("This needs the curl-runner server, which is coming soon.")
             }
@@ -163,7 +173,7 @@ pub fn methods_text(methods: &[SignInMethod]) -> Option<String> {
     }
 }
 
-/// Who is signed in on one server. Teams arrive with plan 3b.
+/// Who is signed in on one server, and their teams there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Account {
@@ -171,6 +181,50 @@ pub struct Account {
     pub email: String,
     /// How they signed in, when the server says (the API doesn't).
     pub provider: Option<SignInMethod>,
+    /// From `/v1/me`; empty until the server has said.
+    #[serde(default)]
+    pub teams: Vec<TeamRef>,
+}
+
+/// A team's collection as the publish foot reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteCollection {
+    pub source: CollectionSource,
+    /// `None` before its first version.
+    pub current: Option<VersionSummary>,
+}
+
+/// One of a team's collections, as Open from Cloud lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeamCollection {
+    pub slug: String,
+    pub name: String,
+    pub source: CollectionSource,
+    /// The current version, `None` before the first.
+    pub version: Option<u32>,
+    pub updated_at: Option<DateTime<Utc>>,
+    /// Who made the current version: an email, or `token {name}`.
+    pub publisher: Option<String>,
+}
+
+/// A team the account is in, as `/v1/me` lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamRef {
+    pub slug: String,
+    pub name: String,
+    pub role: curl_runner_cloud_proto::Role,
+    pub plan: curl_runner_cloud_proto::Plan,
+}
+
+impl From<curl_runner_cloud_client::TeamInfo> for TeamRef {
+    fn from(t: curl_runner_cloud_client::TeamInfo) -> TeamRef {
+        TeamRef {
+            slug: t.slug,
+            name: t.name,
+            role: t.role,
+            plan: t.plan,
+        }
+    }
 }
 
 /// What `Test connection` shows:
@@ -192,6 +246,9 @@ pub struct CollectionKey {
     /// The collection's [`CollectionMeta::id`].
     pub id: String,
     pub name: String,
+    /// The team collection it syncs with on the real server; the mock keys
+    /// by `id` and ignores it.
+    pub cloud: Option<crate::model::publish::CloudLink>,
 }
 
 /// One YAML file of a collection, as synced. Never a `.env` file, never a
@@ -201,12 +258,12 @@ pub struct SyncFile {
     /// Relative to the collection root.
     pub rel: PathBuf,
     /// [`SyncFile::hash_of`] the text.
-    pub hash: u64,
+    pub hash: String,
     pub text: String,
     /// The hash this client last synced for the file (`None`: never). The
     /// server reports a conflict when its copy is neither this nor `hash`.
     #[serde(default)]
-    pub base: Option<u64>,
+    pub base: Option<String>,
 }
 
 impl SyncFile {
@@ -221,14 +278,67 @@ impl SyncFile {
     }
 
     /// With the hash this client last synced.
-    pub fn with_base(mut self, base: Option<u64>) -> SyncFile {
+    pub fn with_base(mut self, base: Option<String>) -> SyncFile {
         self.base = base;
         self
     }
 
-    /// FNV-1a 64 of `text`: stable across releases and machines.
-    pub fn hash_of(text: &str) -> u64 {
-        crate::model::history::fnv1a(text.as_bytes())
+    /// SHA-256 hex of `text`, as the server hashes files.
+    pub fn hash_of(text: &str) -> String {
+        curl_runner_cloud_proto::file_hash(text)
+    }
+
+    /// Whether `stored` (a hash kept on disk) is this file's text. Hashes
+    /// kept before 2.13 are FNV-1a, read back as [`legacy_hash`] strings.
+    pub fn matches(&self, stored: &str) -> bool {
+        stored == self.hash || stored == legacy_hash(&self.text)
+    }
+}
+
+/// The form a hash kept before 2.13 (FNV-1a 64) is read back in: never equal
+/// to a SHA-256 hex, so it only matches through [`SyncFile::matches`].
+pub fn legacy_hash(text: &str) -> String {
+    format!("fnv:{:016x}", crate::model::history::fnv1a(text.as_bytes()))
+}
+
+/// Whether `hash` is a current (SHA-256) hash, not a [`legacy_hash`].
+pub fn is_current_hash(hash: &str) -> bool {
+    !hash.starts_with("fnv:")
+}
+
+/// Deserializes a stored hash: a string, or a pre-2.13 FNV number.
+pub mod stored_hash {
+    use serde::{Deserialize, Deserializer};
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    pub(crate) enum Either {
+        Current(String),
+        Legacy(u64),
+    }
+
+    impl From<Either> for String {
+        fn from(e: Either) -> String {
+            match e {
+                Either::Current(s) => s,
+                Either::Legacy(n) => format!("fnv:{n:016x}"),
+            }
+        }
+    }
+
+    // The mock's stored files use it; it has the `server` feature.
+    #[cfg_attr(not(feature = "server"), allow(dead_code))]
+    pub fn one<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+        Ok(Either::deserialize(d)?.into())
+    }
+
+    pub fn map<'de, D, K>(d: D) -> Result<std::collections::BTreeMap<K, String>, D::Error>
+    where
+        D: Deserializer<'de>,
+        K: Deserialize<'de> + Ord,
+    {
+        let raw = std::collections::BTreeMap::<K, Either>::deserialize(d)?;
+        Ok(raw.into_iter().map(|(k, v)| (k, v.into())).collect())
     }
 }
 
@@ -268,7 +378,7 @@ pub struct Conflict {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncDeletion {
     pub rel: PathBuf,
-    pub base: u64,
+    pub base: String,
 }
 
 /// What the server knows of one collection's sync. Anything about this
@@ -475,7 +585,8 @@ pub struct ReceivedShare {
     pub version: u32,
     pub added: NaiveDate,
     /// [`SyncFile::hash_of`] each file as received.
-    pub files: BTreeMap<PathBuf, u64>,
+    #[serde(deserialize_with = "stored_hash::map")]
+    pub files: BTreeMap<PathBuf, String>,
 }
 
 /// The mock's developer toggles (App menu › Developer, debug builds with
@@ -507,6 +618,19 @@ pub trait DevControls: Send + Sync {
     /// (tests).
     #[cfg(test)]
     fn recorded(&self) -> Vec<String>;
+    /// `team/slug` exists with one version of `files` (tests).
+    #[cfg(test)]
+    fn seed_published(
+        &self,
+        team: &str,
+        slug: &str,
+        source: CollectionSource,
+        files: Vec<BundleFile>,
+        publisher: &str,
+    );
+    /// The next publish fails with `err` (tests).
+    #[cfg(test)]
+    fn refuse_next_publish(&self, err: BackendError);
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -547,6 +671,12 @@ pub trait Backend: Send + Sync {
     fn lapsed(&self) -> Option<Account> {
         None
     }
+    /// Asks `server` who the session on it is and refreshes the account
+    /// (teams included). A 401 signs out of that server only.
+    fn refresh_account(&self, server: &str) -> BoxFut<'_, Account> {
+        let account = self.account_on(server).ok_or(BackendError::SignedOut);
+        Box::pin(async move { account })
+    }
     /// Every account signed in, by server API URL (no trailing `/`),
     /// sorted by server.
     fn accounts(&self) -> Vec<(String, Account)> {
@@ -558,6 +688,91 @@ pub trait Backend: Send + Sync {
     /// call or a toast.
     fn team_sync(&self) -> bool {
         true
+    }
+    /// Whether this backend publishes folders (the Publish foot and
+    /// dialog). The real server does; the mock only in its publishing mode.
+    fn publishes(&self) -> bool {
+        false
+    }
+    /// `team/slug` on the current server: its source and current version,
+    /// `None` when there's no such collection yet.
+    fn remote_collection(&self, team: &str, slug: &str) -> BoxFut<'_, Option<RemoteCollection>> {
+        let _ = (team, slug);
+        Box::pin(async { Err(BackendError::Unavailable) })
+    }
+    /// The files of version `n` of `team/slug`.
+    fn remote_files(&self, team: &str, slug: &str, n: u32) -> BoxFut<'_, Vec<BundleFile>> {
+        let _ = (team, slug, n);
+        Box::pin(async { Err(BackendError::Unavailable) })
+    }
+    /// Publishes `request` as the next version of `team/slug` on the current
+    /// server, signed in as the account. A plan limit and a collection
+    /// that syncs from the studio are refused as [`BackendError::PlanLimit`]
+    /// and [`BackendError::WrongSource`].
+    fn publish(
+        &self,
+        team: &str,
+        slug: &str,
+        request: PublishRequest,
+    ) -> BoxFut<'_, PublishResponse> {
+        let _ = (team, slug, request);
+        Box::pin(async { Err(BackendError::Unavailable) })
+    }
+    /// `team`'s collections on the current server, by slug.
+    fn team_collections(&self, team: &str) -> BoxFut<'_, Vec<TeamCollection>> {
+        let _ = team;
+        Box::pin(async { Err(BackendError::Unavailable) })
+    }
+    /// Switches `team/slug`'s source: publishing from files, or syncing
+    /// from the studio. Owners only; a member is refused in the server's
+    /// words.
+    fn set_source(&self, team: &str, slug: &str, source: CollectionSource) -> BoxFut<'_, ()> {
+        let _ = (team, slug, source);
+        Box::pin(async { Err(BackendError::Unavailable) })
+    }
+    /// Makes `team/slug` on the current server as a new, empty collection
+    /// that syncs from the studio (the first sync pushes its files). A slug
+    /// the team already has is [`BackendError::Invalid`] in the server's
+    /// words.
+    fn create_collection(&self, team: &str, slug: &str, name: &str) -> BoxFut<'_, ()> {
+        let _ = (team, slug, name);
+        Box::pin(async { Err(BackendError::Unavailable) })
+    }
+    /// `team/slug`'s sharing: access, link, expiry and the list.
+    fn team_share(&self, team: &str, slug: &str) -> BoxFut<'_, TeamShare> {
+        let _ = (team, slug);
+        Box::pin(async { Err(BackendError::Unavailable) })
+    }
+    /// Changes access, expiry or resets the link; Restricted on a Free team
+    /// is [`BackendError::PlanLimit`].
+    fn change_team_share(
+        &self,
+        team: &str,
+        slug: &str,
+        change: ShareChange,
+    ) -> BoxFut<'_, TeamShare> {
+        let _ = (team, slug, change);
+        Box::pin(async { Err(BackendError::Unavailable) })
+    }
+    /// Adds an email or `*@domain` to a restricted collection's list.
+    fn add_share_entry(
+        &self,
+        team: &str,
+        slug: &str,
+        entry: &str,
+        notify: bool,
+    ) -> BoxFut<'_, ShareEntry> {
+        let _ = (team, slug, entry, notify);
+        Box::pin(async { Err(BackendError::Unavailable) })
+    }
+    fn remove_share_entry(&self, team: &str, slug: &str, entry: &str) -> BoxFut<'_, ()> {
+        let _ = (team, slug, entry);
+        Box::pin(async { Err(BackendError::Unavailable) })
+    }
+    /// The current server's dashboard (`https://cloud.curl-runner.com`),
+    /// for View in Cloud, Create a team and Upgrade.
+    fn dashboard_url(&self) -> BoxFut<'_, String> {
+        Box::pin(async { Err(BackendError::Unavailable) })
     }
     fn sync_status(&self, collection: &CollectionKey) -> SyncStatus;
     /// Reconciles `local` (each with its `base`) and `deleted` with the
@@ -744,6 +959,12 @@ pub fn test_backend() -> std::sync::Arc<dyn Backend> {
     std::sync::Arc::new(MockBackend::open(None, std::time::Duration::ZERO))
 }
 
+/// The mock as the real server behaves today: folders publish (tests).
+#[cfg(all(test, feature = "server"))]
+pub fn publishing_test_backend() -> std::sync::Arc<dyn Backend> {
+    std::sync::Arc::new(MockBackend::open(None, std::time::Duration::ZERO).publishing())
+}
+
 /// Test doubles around the mock.
 #[cfg(test)]
 pub mod testing {
@@ -861,6 +1082,62 @@ pub mod testing {
         }
         fn team_sync(&self) -> bool {
             self.inner.team_sync()
+        }
+        fn create_collection(&self, team: &str, slug: &str, name: &str) -> BoxFut<'_, ()> {
+            self.inner.create_collection(team, slug, name)
+        }
+        fn set_source(&self, team: &str, slug: &str, source: CollectionSource) -> BoxFut<'_, ()> {
+            self.inner.set_source(team, slug, source)
+        }
+        fn team_collections(&self, team: &str) -> BoxFut<'_, Vec<TeamCollection>> {
+            self.inner.team_collections(team)
+        }
+        fn publishes(&self) -> bool {
+            self.inner.publishes()
+        }
+        fn remote_collection(
+            &self,
+            team: &str,
+            slug: &str,
+        ) -> BoxFut<'_, Option<RemoteCollection>> {
+            self.inner.remote_collection(team, slug)
+        }
+        fn remote_files(&self, team: &str, slug: &str, n: u32) -> BoxFut<'_, Vec<BundleFile>> {
+            self.inner.remote_files(team, slug, n)
+        }
+        fn publish(
+            &self,
+            team: &str,
+            slug: &str,
+            request: PublishRequest,
+        ) -> BoxFut<'_, PublishResponse> {
+            self.inner.publish(team, slug, request)
+        }
+        fn dashboard_url(&self) -> BoxFut<'_, String> {
+            self.inner.dashboard_url()
+        }
+        fn team_share(&self, team: &str, slug: &str) -> BoxFut<'_, TeamShare> {
+            self.inner.team_share(team, slug)
+        }
+        fn change_team_share(
+            &self,
+            team: &str,
+            slug: &str,
+            change: ShareChange,
+        ) -> BoxFut<'_, TeamShare> {
+            self.inner.change_team_share(team, slug, change)
+        }
+        fn add_share_entry(
+            &self,
+            team: &str,
+            slug: &str,
+            entry: &str,
+            notify: bool,
+        ) -> BoxFut<'_, ShareEntry> {
+            self.inner.add_share_entry(team, slug, entry, notify)
+        }
+        fn remove_share_entry(&self, team: &str, slug: &str, entry: &str) -> BoxFut<'_, ()> {
+            self.inner.remove_share_entry(team, slug, entry)
         }
         fn sync_status(&self, collection: &CollectionKey) -> SyncStatus {
             self.inner.sync_status(collection)

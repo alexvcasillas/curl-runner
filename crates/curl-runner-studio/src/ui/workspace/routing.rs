@@ -269,7 +269,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if self.runs.active.is_some() {
-            window.push_notification(
+            crate::ui::workspace::push_toast(
+                window,
                 Notification::warning("A run is in flight. Stop it first."),
                 cx,
             );
@@ -285,7 +286,8 @@ impl Workspace {
             self.load_environments(window, cx);
         }
         if !self.environments.contains(&e.environment) {
-            window.push_notification(
+            crate::ui::workspace::push_toast(
+                window,
                 Notification::warning(format!(
                     "Environment \"{}\" no longer exists",
                     env_label(&e.environment)
@@ -296,7 +298,8 @@ impl Workspace {
         }
         let Some((target, skipped)) = resolved else {
             let (title, _) = super::super::history_view::entry_title(e);
-            window.push_notification(
+            crate::ui::workspace::push_toast(
+                window,
                 Notification::warning(format!("{title} is no longer in the collection.")),
                 cx,
             );
@@ -310,7 +313,8 @@ impl Workspace {
         self.run(target, window, cx);
         if skipped > 0 {
             let files = if skipped == 1 { "file" } else { "files" };
-            window.push_notification(
+            crate::ui::workspace::push_toast(
+                window,
                 Notification::warning(format!(
                     "Skipped {skipped} {files} no longer in the collection."
                 )),
@@ -350,6 +354,7 @@ impl Workspace {
             }
             view
         });
+        self.push_cloud_source(Some(&view), cx);
         self._settings_events = Some(cx.subscribe_in(&view, window, Self::on_settings_event));
         view.read(cx).focus_handle(cx).focus(window, cx);
         self.settings_view = Some(view);
@@ -386,6 +391,8 @@ impl Workspace {
             },
             SettingsEvent::Status => self.sync_chrome(window, cx),
             SettingsEvent::OpenApp(page) => self.open_app_settings(*page, window, cx),
+            SettingsEvent::SwitchSource(source) => self.switch_source(*source, window, cx),
+            SettingsEvent::OpenUrl(url) => cx.open_url(url),
             // The notes are shared: what the page wrote there is saved and
             // passed on by `notes_changed`.
             SettingsEvent::Changed => {
@@ -476,8 +483,12 @@ impl Workspace {
         match event {
             AppSettingsEvent::Close => self.hide_app_settings(window, cx),
             AppSettingsEvent::Changed => {
+                let check = self.settings.sync.check;
                 self.settings = view.read(cx).settings().clone();
                 self.apply_editor_settings(window, cx);
+                if self.settings.sync.check != check {
+                    self.schedule_checks(window, cx);
+                }
             }
             AppSettingsEvent::EditVariable { environment, name } => {
                 let (environment, name) = (environment.clone(), name.clone());
@@ -491,6 +502,7 @@ impl Workspace {
                 self.open_sign_in(Some(page), window, cx);
             }
             AppSettingsEvent::AccountChanged => self.start_sync(window, cx),
+            AppSettingsEvent::AccountRefreshed => self.sync_chrome(window, cx),
             AppSettingsEvent::SyncNow => self.sync_now(window, cx),
             AppSettingsEvent::AddVariable => {
                 let page = view.read(cx).page();
@@ -511,6 +523,7 @@ impl Workspace {
         Some(CollectionKey {
             id: self.notes.read(cx).id.clone(),
             name: c.name.clone(),
+            cloud: self.publish_link(cx),
         })
     }
 

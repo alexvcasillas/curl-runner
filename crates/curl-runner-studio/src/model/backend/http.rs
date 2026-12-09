@@ -10,16 +10,22 @@ use super::{
     Account, AuthCallback, Backend, BackendError, BoxFut, CollectionKey, ConnectionInfo,
     DevControls, PendingSignIns, Person, ReceivedShare, Server, ShareLink, ShareSettings,
     ShareUpdate, SharedCollection, SharedSnapshot, SharedVar, SyncDeletion, SyncFile, SyncReport,
-    SyncStatus,
+    SyncStatus, TeamRef,
+};
+use super::{
+    BundleFile, CollectionSource, PublishRequest, PublishResponse, RemoteCollection, ShareChange,
+    ShareEntry, TeamShare,
 };
 use crate::model::sessions::{AccountCache, CachedAccount, SessionStore};
-use curl_runner_cloud_client::{Client, CloudError, check_server, describe, escape_control};
+use curl_runner_cloud_client::{Client, CloudError, User, check_server, describe, escape_control};
 use curl_runner_cloud_proto::{ErrorCode, Input, Snapshot};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
+/// curl-runner Cloud's dashboard.
+const CLOUD_APP_URL: &str = "https://cloud.curl-runner.com";
 /// Where the server choice is kept, under the state folder.
 const SERVER_FILE: &str = "server.json";
 /// The collections this studio added, under the state folder.
@@ -55,6 +61,7 @@ fn account_of(c: &CachedAccount) -> Account {
         name: c.name.clone().unwrap_or_else(|| c.email.clone()),
         email: c.email.clone(),
         provider: None,
+        teams: c.teams.clone(),
     }
 }
 
@@ -129,28 +136,12 @@ impl HttpBackend {
         Ok(())
     }
 
-    /// Asks `server` who the session on it is, and refreshes the cached
-    /// account. A 401 signs out of that server only.
-    // Not called by the app yet: every call's 401 already signs out through
-    // `map_error`. Settings → Accounts uses it in 3b.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn refresh_account(&self, server: &str) -> BoxFut<'_, Account> {
-        let server = key(server);
-        Box::pin(async move {
-            let token = match self.sessions.get(&server) {
-                Ok(Some(t)) => t,
-                Ok(None) => return Err(BackendError::SignedOut),
-                Err(_) => return Err(keychain_unreadable()),
-            };
-            let me = Client::new(&server, Some(token))
-                .me()
-                .map_err(|e| self.map_error(&server, e))?;
-            Ok(self.remember(&server, me.user.name, me.user.email))
-        })
-    }
-
-    fn remember(&self, server: &str, name: Option<String>, email: String) -> Account {
-        let cached = CachedAccount { name, email };
+    fn remember(&self, server: &str, user: User, teams: Vec<TeamRef>) -> Account {
+        let cached = CachedAccount {
+            name: user.name,
+            email: user.email,
+            teams,
+        };
         let account = account_of(&cached);
         lock(&self.lapsed).remove(server);
         let mut accounts = lock(&self.accounts);
@@ -204,6 +195,48 @@ impl HttpBackend {
             ErrorCode::Unavailable | ErrorCode::RateLimited => BackendError::Unavailable,
             _ => BackendError::Invalid(curl_runner_cloud_client::escape_control(&body.message)),
         }
+    }
+
+    /// A call for one of the account's teams, with its session (none:
+    /// signed out). Refusals come back as [`HttpBackend::publish_error`].
+    fn team_call<T>(
+        &self,
+        server: &str,
+        team: &str,
+        call: impl FnOnce(&Client) -> Result<T, CloudError>,
+    ) -> Result<T, BackendError> {
+        let token = match self.sessions.get(server) {
+            Ok(Some(t)) => t,
+            Ok(None) => return Err(BackendError::SignedOut),
+            Err(_) => return Err(keychain_unreadable()),
+        };
+        call(&Client::new(server, Some(token))).map_err(|e| self.publish_error(server, team, e))
+    }
+
+    /// A refused publish in the server's words: the plan limit and a
+    /// studio-synced collection by kind, a pause, rate limit or suspension
+    /// as said, a missing team as a team the account can't publish to.
+    fn publish_error(&self, server: &str, team: &str, err: CloudError) -> BackendError {
+        if let CloudError::Api(b, _) = &err {
+            let msg = escape_control(&b.message);
+            match b.error {
+                ErrorCode::PlanLimit => return BackendError::PlanLimit(msg),
+                ErrorCode::WrongSource => return BackendError::WrongSource(msg),
+                ErrorCode::RateLimited
+                | ErrorCode::Unavailable
+                | ErrorCode::TeamSuspended
+                | ErrorCode::InvalidRequest => {
+                    return BackendError::Invalid(msg);
+                }
+                ErrorCode::NotFound => {
+                    return BackendError::Invalid(format!(
+                        "You can't publish to {team}. Check that you're still in the team."
+                    ));
+                }
+                _ => {}
+            }
+        }
+        self.map_error(server, err)
     }
 
     fn save_server(&self, server: &Server) {
@@ -348,7 +381,13 @@ impl Backend for HttpBackend {
             self.sessions.set(&server, &verified.session).map_err(|_| {
                 BackendError::Invalid("Couldn't save your sign-in to the Keychain.".into())
             })?;
-            Ok(self.remember(&server, verified.user.name, verified.user.email))
+            // The redeem names no teams: ask. Signed in either way; the
+            // teams come with the next refresh if this fails.
+            let teams = Client::new(&server, Some(verified.session))
+                .me()
+                .map(|me| me.teams.into_iter().map(TeamRef::from).collect())
+                .unwrap_or_default();
+            Ok(self.remember(&server, verified.user, teams))
         })
     }
 
@@ -375,6 +414,22 @@ impl Backend for HttpBackend {
         lock(&self.accounts).0.get(&key(server)).map(account_of)
     }
 
+    fn refresh_account(&self, server: &str) -> BoxFut<'_, Account> {
+        let server = key(server);
+        Box::pin(async move {
+            let token = match self.sessions.get(&server) {
+                Ok(Some(t)) => t,
+                Ok(None) => return Err(BackendError::SignedOut),
+                Err(_) => return Err(keychain_unreadable()),
+            };
+            let me = Client::new(&server, Some(token))
+                .me()
+                .map_err(|e| self.map_error(&server, e))?;
+            let teams = me.teams.into_iter().map(TeamRef::from).collect();
+            Ok(self.remember(&server, me.user, teams))
+        })
+    }
+
     fn lapsed(&self) -> Option<Account> {
         lock(&self.lapsed).get(&key(self.server().url())).cloned()
     }
@@ -387,19 +442,179 @@ impl Backend for HttpBackend {
             .collect()
     }
     /// Until 3b: `sync` answers `Unavailable`.
+    /// Per collection instead: one syncs when its source on the server is
+    /// the studio (the workspace asks [`Backend::remote_collection`]).
     fn team_sync(&self) -> bool {
         false
     }
     fn sync_status(&self, _: &CollectionKey) -> SyncStatus {
         SyncStatus::Off
     }
+    fn publishes(&self) -> bool {
+        true
+    }
+    fn remote_collection(&self, team: &str, slug: &str) -> BoxFut<'_, Option<RemoteCollection>> {
+        let (server, team, slug) = (key(self.server().url()), team.to_string(), slug.to_string());
+        Box::pin(async move {
+            let rows = self.authed(&server, |c| c.collections(&team))?;
+            let Some(row) = rows.into_iter().find(|r| r.slug == slug) else {
+                return Ok(None);
+            };
+            let current = match row.current_version {
+                Some(n) => Some(self.authed(&server, |c| c.version(&team, &slug, n))?),
+                None => None,
+            };
+            Ok(Some(RemoteCollection {
+                source: row.source.unwrap_or(CollectionSource::Git),
+                current,
+            }))
+        })
+    }
+    fn remote_files(&self, team: &str, slug: &str, n: u32) -> BoxFut<'_, Vec<BundleFile>> {
+        let (server, team, slug) = (key(self.server().url()), team.to_string(), slug.to_string());
+        Box::pin(async move { self.authed(&server, |c| c.version_files(&team, &slug, n)) })
+    }
+    fn publish(
+        &self,
+        team: &str,
+        slug: &str,
+        request: PublishRequest,
+    ) -> BoxFut<'_, PublishResponse> {
+        let (server, team, slug) = (key(self.server().url()), team.to_string(), slug.to_string());
+        Box::pin(async move {
+            // Publishing needs the session: no anonymous retry.
+            let token = match self.sessions.get(&server) {
+                Ok(Some(t)) => t,
+                Ok(None) => return Err(BackendError::SignedOut),
+                Err(_) => return Err(keychain_unreadable()),
+            };
+            Client::new(&server, Some(token))
+                .publish(&team, &slug, &request)
+                .map_err(|e| self.publish_error(&server, &team, e))
+        })
+    }
+    fn team_collections(&self, team: &str) -> BoxFut<'_, Vec<super::TeamCollection>> {
+        let (server, team) = (key(self.server().url()), team.to_string());
+        Box::pin(async move {
+            let rows = self.team_call(&server, &team, |c| c.collections(&team))?;
+            Ok(rows
+                .into_iter()
+                .map(|r| super::TeamCollection {
+                    name: r.name.unwrap_or_else(|| r.slug.clone()),
+                    slug: r.slug,
+                    source: r.source.unwrap_or(CollectionSource::Git),
+                    version: r.current_version,
+                    updated_at: r.updated_at,
+                    publisher: r.publisher,
+                })
+                .collect())
+        })
+    }
+    fn set_source(&self, team: &str, slug: &str, source: CollectionSource) -> BoxFut<'_, ()> {
+        let (server, team, slug) = (key(self.server().url()), team.to_string(), slug.to_string());
+        Box::pin(async move {
+            self.team_call(&server, &team, |c| c.set_source(&team, &slug, source))
+                .map(|_| ())
+        })
+    }
+    fn create_collection(&self, team: &str, slug: &str, name: &str) -> BoxFut<'_, ()> {
+        let (server, team, slug, name) = (
+            key(self.server().url()),
+            team.to_string(),
+            slug.to_string(),
+            name.to_string(),
+        );
+        Box::pin(async move {
+            self.team_call(&server, &team, |c| c.create_collection(&team, &slug, &name))
+                .map(|_| ())
+        })
+    }
+    fn team_share(&self, team: &str, slug: &str) -> BoxFut<'_, TeamShare> {
+        let (server, team, slug) = (key(self.server().url()), team.to_string(), slug.to_string());
+        Box::pin(async move { self.team_call(&server, &team, |c| c.share(&team, &slug)) })
+    }
+    fn change_team_share(
+        &self,
+        team: &str,
+        slug: &str,
+        change: ShareChange,
+    ) -> BoxFut<'_, TeamShare> {
+        let (server, team, slug) = (key(self.server().url()), team.to_string(), slug.to_string());
+        Box::pin(async move {
+            self.team_call(&server, &team, |c| c.change_share(&team, &slug, &change))
+        })
+    }
+    fn add_share_entry(
+        &self,
+        team: &str,
+        slug: &str,
+        entry: &str,
+        notify: bool,
+    ) -> BoxFut<'_, ShareEntry> {
+        let (server, team, slug, entry) = (
+            key(self.server().url()),
+            team.to_string(),
+            slug.to_string(),
+            entry.to_string(),
+        );
+        Box::pin(async move {
+            self.team_call(&server, &team, |c| {
+                c.add_share_entry(&team, &slug, &entry, notify)
+            })
+        })
+    }
+    fn remove_share_entry(&self, team: &str, slug: &str, entry: &str) -> BoxFut<'_, ()> {
+        let (server, team, slug, entry) = (
+            key(self.server().url()),
+            team.to_string(),
+            slug.to_string(),
+            entry.to_string(),
+        );
+        Box::pin(async move {
+            self.team_call(&server, &team, |c| {
+                c.remove_share_entry(&team, &slug, &entry)
+            })
+        })
+    }
+    fn dashboard_url(&self) -> BoxFut<'_, String> {
+        let server = self.server();
+        Box::pin(async move {
+            if server == Server::Cloud {
+                return Ok(CLOUD_APP_URL.to_string());
+            }
+            let url = key(server.url());
+            let info = Client::new(&url, None)
+                .info()
+                .map_err(|e| Self::describe_error(&url, e))?;
+            let app = info
+                .app_url
+                .map(|a| key(&a))
+                .filter(|a| !a.is_empty())
+                .ok_or_else(|| BackendError::Invalid("This server has no dashboard.".into()))?;
+            check_server(&app).map_err(BackendError::Invalid)?;
+            Ok(app)
+        })
+    }
+    /// Needs the key's Cloud link: a folder that isn't on Cloud has no
+    /// collection to sync with.
     fn sync(
         &self,
-        _: &CollectionKey,
-        _: &[SyncFile],
-        _: &[SyncDeletion],
+        collection: &CollectionKey,
+        local: &[SyncFile],
+        deleted: &[SyncDeletion],
     ) -> BoxFut<'_, SyncReport> {
-        unavailable()
+        let server = key(self.server().url());
+        let link = collection.cloud.clone();
+        let (req, texts) = sync_request(local, deleted);
+        Box::pin(async move {
+            let Some(link) = link else {
+                return Err(BackendError::Unavailable);
+            };
+            let res = self.team_call(&server, &link.team, |c| {
+                c.sync(&link.team, &link.slug, &req)
+            })?;
+            Ok(sync_report(res, &texts))
+        })
     }
     fn share_settings(&self, _: &CollectionKey) -> BoxFut<'_, ShareSettings> {
         unavailable()
@@ -479,3 +694,96 @@ impl Backend for HttpBackend {
 mod live;
 #[cfg(test)]
 mod tests;
+
+/// `rates/get.yaml` on every OS: the server's form of a path.
+fn wire_path(rel: &std::path::Path) -> String {
+    rel.components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// The request for `local` and `deleted`, and each local text by wire path
+/// (the conflicts' "mine"). Texts go only for files changed since their
+/// base; a base kept before 2.13 is unknown to the server, so a file goes
+/// without one and a deletion waits (it can't be checked against the
+/// server's copy).
+fn sync_request(
+    local: &[SyncFile],
+    deleted: &[SyncDeletion],
+) -> (
+    curl_runner_cloud_proto::sync::SyncRequest,
+    std::collections::HashMap<String, String>,
+) {
+    use super::is_current_hash;
+    use curl_runner_cloud_proto::sync::{SyncDeletion as WireDeletion, SyncFile as WireFile};
+    let mut texts = std::collections::HashMap::with_capacity(local.len());
+    let files = local
+        .iter()
+        .map(|f| {
+            let path = wire_path(&f.rel);
+            texts.insert(path.clone(), f.text.clone());
+            let base = f.base.clone().filter(|b| is_current_hash(b));
+            WireFile {
+                text: (base.as_ref() != Some(&f.hash)).then(|| f.text.clone()),
+                path,
+                hash: f.hash.clone(),
+                base,
+            }
+        })
+        .collect();
+    let deleted = deleted
+        .iter()
+        .filter(|d| is_current_hash(&d.base))
+        .map(|d| WireDeletion {
+            path: wire_path(&d.rel),
+            base: d.base.clone(),
+        })
+        .collect();
+    (
+        curl_runner_cloud_proto::sync::SyncRequest { files, deleted },
+        texts,
+    )
+}
+
+/// The server's answer as the workspace takes it. A conflict on a file not
+/// sent (deleted here) is a local deletion.
+fn sync_report(
+    res: curl_runner_cloud_proto::sync::SyncResponse,
+    texts: &std::collections::HashMap<String, String>,
+) -> SyncReport {
+    SyncReport {
+        pushed: res.pushed.len(),
+        pulled: res
+            .pulled
+            .into_iter()
+            .map(|f| SyncFile {
+                rel: std::path::PathBuf::from(&f.path),
+                hash: f.hash,
+                text: f.text,
+                base: None,
+            })
+            .collect(),
+        conflicts: res
+            .conflicts
+            .into_iter()
+            .map(|c| {
+                let local = texts.get(&c.path);
+                super::Conflict {
+                    rel: std::path::PathBuf::from(&c.path),
+                    local: local.cloned().unwrap_or_default(),
+                    local_deleted: local.is_none(),
+                    server: c.server_text.unwrap_or_default(),
+                    server_deleted: c.deleted,
+                    server_author: c.server_author,
+                    server_at: c.server_at,
+                }
+            })
+            .collect(),
+        deleted: res
+            .deleted
+            .into_iter()
+            .map(std::path::PathBuf::from)
+            .collect(),
+    }
+}

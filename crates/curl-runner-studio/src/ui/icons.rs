@@ -127,6 +127,10 @@ pub const CLOUD: &str = glyph!(
     "1.4",
     r#"<path d="M4.5 12.5a3 3 0 01-.3-6 4 4 0 017.6-.9 3.2 3.2 0 01.2 6.9z"/>"#
 );
+pub const CLOUD_DOWN: &str = glyph!(
+    "1.4",
+    r#"<path d="M4.5 12.5a3 3 0 01-.3-6 4 4 0 017.6-.9 3.2 3.2 0 01.2 6.9"/><path d="M8 8v5M6 11l2 2 2-2"/>"#
+);
 pub const SERVER: &str = glyph!(
     "1.4",
     r#"<rect x="2.5" y="2.5" width="11" height="4.5" rx="1"/><rect x="2.5" y="9" width="11" height="4.5" rx="1"/><path d="M5 4.75h.5M5 11.25h.5"/>"#
@@ -139,6 +143,10 @@ pub const SYNC: &str = glyph!(
 pub const LOCK: &str = glyph!(
     "1.5",
     r#"<rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 015 0v2"/>"#
+);
+pub const SHARE: &str = glyph!(
+    "1.5",
+    r#"<path d="M8 2.5v7.5M5 5.5l3-3 3 3M3.5 9v4.5h9V9"/>"#
 );
 pub const LINK: &str = glyph!(
     "1.5",
