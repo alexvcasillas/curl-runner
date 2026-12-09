@@ -12,7 +12,10 @@ function run(files: string[], ...args: string[]): Record<string, string> {
     res.stdout
       .trim()
       .split('\n')
-      .map((line) => line.split(/=(.*)/s).slice(0, 2)),
+      .map((line) => {
+        const eq = line.indexOf('=');
+        return [line.slice(0, eq), line.slice(eq + 1)];
+      }),
   );
 }
 
