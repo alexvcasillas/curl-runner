@@ -125,10 +125,17 @@ async fn public_link_no_auth_snapshot(pool: PgPool) {
     assert_eq!(info["version"], 1);
     assert_eq!(info["request_count"], 2, "config files are not requests");
     assert_eq!(info["access"], "public");
+    // The card carries what opening the link shows, so no snapshot is needed.
+    assert_eq!(info["inputs"][0]["name"], "API_KEY");
+    assert!(info["folders"].is_array(), "{info}");
 
     let (status, snap) = fetch(&app, &format!("/v1/shared/{t}/snapshot"), None).await;
     assert_eq!(status, StatusCode::OK, "{snap}");
     assert_eq!(snap["inputs"][0]["name"], "API_KEY");
+    // The snapshot's own card doesn't repeat them.
+    assert!(snap["info"].get("inputs").is_none(), "{snap}");
+    assert!(snap["info"].get("folders").is_none(), "{snap}");
+    assert_eq!(snap["info"]["request_count"], 2);
 
     let (status, latest) = fetch(&app, &format!("/v1/shared/{t}/versions/latest"), None).await;
     assert_eq!(status, StatusCode::OK);

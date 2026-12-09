@@ -181,7 +181,8 @@ describe('/sign-in/studio', () => {
     const open = await screen.findByRole('link', { name: 'Open curl-runner studio' });
     expect(open).toHaveAttribute('href', expected);
     expect(hrefSet).toHaveBeenCalledWith(expected);
-    expect(screen.getByText('crh_studio1')).toBeInTheDocument();
+    // The studio has nowhere to paste a code, so the page doesn't show it.
+    expect(screen.queryByText('crh_studio1')).toBeNull();
     expect(screen.getByRole('link', { name: 'Download it' })).toHaveAttribute(
       'href',
       'https://www.curl-runner.com/downloads',

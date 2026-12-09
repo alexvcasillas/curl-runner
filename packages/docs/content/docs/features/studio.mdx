@@ -6,7 +6,7 @@ description: "curl-runner studio is a macOS app for your YAML request files: liv
 curl-runner studio is a macOS desktop app for the request files you already have. It opens a folder of YAML as a collection, validates as you type, runs one request or the whole collection, and shows every check, retry and timing.
 
 <Callout type="info" title="Preview">
-The studio is a preview. It works fully on local YAML files. Sign in to [curl-runner Cloud](/docs/features/cloud) to publish and share your collections and open the ones teams share with you. Two-way sync from the studio is coming soon.
+The studio is a preview. It works fully on local YAML files. Sign in to [curl-runner Cloud](/docs/features/cloud) to publish and share your collections, open the ones teams share with you, and [sync a collection with your team](#sync).
 </Callout>
 
 ## Install [#install]
@@ -117,7 +117,9 @@ The first time you put a folder on Cloud, pick how it stays up to date:
 - **Publish versions**: the folder is the source. You publish from the studio or from CI. This is the default in a git repo.
 - **Sync with my team**: Cloud is the source. Teammates open it in their studio, and every save syncs both ways. Outside a git repo the sidebar's button reads **Put on Cloud** and this is the default.
 
-A synced collection's sidebar foot shows its state (**Synced just now**, **Offline · 3 changes waiting**, **1 conflict · Resolve**) and the last change, such as `v27 · sam@acme.dev edited 1 h ago`. Your saves go up a moment later. Teammates' changes come down on open, on **Sync now**, and at the interval in **Settings › Accounts & sync › Check for team changes** (1, 5 or 15 minutes, or only on open). When a file changed on both sides, the conflict screen shows both versions and asks which to keep.
+A synced collection's sidebar foot shows its state (**Synced just now**, **Offline · 3 changes waiting**, **1 conflict · Resolve**) and the last change, such as `v27 · sam@acme.dev edited 1 h ago`. Your saves go up a moment later. Teammates' changes come down on open, on **Sync now**, and at the interval in **Settings › Accounts & sync › Check for team changes** (1, 5 or 15 minutes, or only on open). When a file changed on both sides, the conflict screen shows both versions and asks which to keep. Deleting a file a teammate changed since you last synced is a conflict too, so their edit never disappears without you choosing.
+
+Some files stay on your Mac and never sync: files over 1 MB, and files whose names other systems can't store (a `:` or `?` in the name, `con.yaml`, a folder name ending in a space) or that contain a NUL byte. The rest of the collection still syncs. Rename or shrink the file to sync it.
 
 To open a team's synced collection on another Mac, use **Open from Cloud…** in the palette, the Welcome screen, or a team in the account menu. It makes a folder under `~/curl-runner/{team}` (or one you pick) and syncs it. Collections published from files are listed but open from their repo.
 
