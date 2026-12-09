@@ -628,15 +628,30 @@ impl Backend for HttpBackend {
     fn remove_person(&self, _: &CollectionKey, _: &str) -> BoxFut<'_, ()> {
         unavailable()
     }
-    /// The card first (a restricted link without a session stops there,
-    /// before any file is sent), then the snapshot for its inputs.
+    /// The card (a restricted link without a session stops there, before
+    /// any file is sent). It carries the inputs and top folders; only an
+    /// older server's card needs the snapshot for them.
     fn resolve_link(&self, link: &ShareLink) -> BoxFut<'_, SharedCollection> {
         let link = link.clone();
         Box::pin(async move {
             let info = self.authed(&link.server, |c| c.shared_info(&link.token))?;
-            let snap = snapshot_of(self.authed(&link.server, |c| c.snapshot(&link.token))?);
+            let (summary, variables) = match (info.folders, info.inputs) {
+                (Some(folders), Some(inputs)) => (
+                    folders
+                        .iter()
+                        .take(3)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    inputs.into_iter().map(variable_of).collect(),
+                ),
+                _ => {
+                    let snap = snapshot_of(self.authed(&link.server, |c| c.snapshot(&link.token))?);
+                    (folders_line(&snap.files), snap.variables)
+                }
+            };
             Ok(SharedCollection {
-                summary: folders_line(&snap.files),
+                summary,
                 owner_org: info.team,
                 team_slug: info.team_slug,
                 name: info.name,
@@ -644,7 +659,7 @@ impl Backend for HttpBackend {
                 request_count: usize::try_from(info.request_count).unwrap_or(usize::MAX),
                 version: info.version,
                 access: info.access,
-                variables: snap.variables,
+                variables,
                 link,
             })
         })

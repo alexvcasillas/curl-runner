@@ -114,6 +114,34 @@ pub struct SharedInfo {
     pub updated_at: DateTime<Utc>,
     pub request_count: u32,
     pub access: Access,
+    /// The current version's inputs, so opening a link needs no snapshot.
+    /// Absent from older servers and inside a [`Snapshot`] (it has its own).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inputs: Option<Vec<Input>>,
+    /// The current version's top folders, in path order, at most
+    /// [`MAX_FOLDERS`]. Absent like `inputs`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folders: Option<Vec<String>>,
+}
+
+/// The most top folders [`SharedInfo::folders`] lists.
+pub const MAX_FOLDERS: usize = 20;
+
+/// The top folders of `paths` in order of first use, at most [`MAX_FOLDERS`].
+/// Files at the root have none.
+pub fn top_folders<'p>(paths: impl IntoIterator<Item = &'p str>) -> Vec<String> {
+    let mut tops: Vec<String> = Vec::new();
+    for path in paths {
+        if let Some((top, _)) = path.split_once('/')
+            && !tops.iter().any(|t| t == top)
+        {
+            tops.push(top.to_string());
+            if tops.len() == MAX_FOLDERS {
+                break;
+            }
+        }
+    }
+    tops
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -184,6 +212,32 @@ pub struct ErrorBody {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn top_folders_in_order_of_first_use() {
+        let paths = [
+            "a.yaml",
+            "rates/get.yaml",
+            "labels/x.yaml",
+            "rates/b/c.yaml",
+            "z/y.yaml",
+        ];
+        assert_eq!(top_folders(paths), ["rates", "labels", "z"]);
+        let many: Vec<String> = (0..30).map(|i| format!("f{i}/r.yaml")).collect();
+        assert_eq!(
+            top_folders(many.iter().map(String::as_str)).len(),
+            MAX_FOLDERS
+        );
+    }
+
+    #[test]
+    fn shared_info_without_inputs_reads_and_writes_like_before() {
+        let old = r#"{"team":"Acme","team_slug":"acme","collection":"c","name":"C","description":null,"version":1,"updated_at":"2026-11-01T10:00:00Z","request_count":2,"access":"public"}"#;
+        let info: SharedInfo = serde_json::from_str(old).unwrap();
+        assert_eq!((info.inputs.clone(), info.folders.clone()), (None, None));
+        let back = serde_json::to_value(&info).unwrap();
+        assert!(back.get("inputs").is_none() && back.get("folders").is_none());
+    }
 
     #[test]
     fn server_info_banner_is_optional_on_the_wire() {
