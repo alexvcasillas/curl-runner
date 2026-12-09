@@ -1,6 +1,7 @@
 import { expect, type Page, test } from '@playwright/test';
 
-const INGEST = 'https://supapulse.app/api/ingest';
+/** Matches both the legacy and the dedicated ingest host. */
+const INGEST = /^https:\/\/(in\.)?supapulse\.app\/api\/ingest$/;
 
 type Pageview = { path: string; session_id: string };
 

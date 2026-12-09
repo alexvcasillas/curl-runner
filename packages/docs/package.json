@@ -12,7 +12,7 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
-    "@supapulse/core": "^1.4.1",
+    "@supapulse/core": "^1.5.2",
     "@supapulse/react": "^1.2.0",
     "fumadocs-core": "~16.17.8",
     "fumadocs-mdx": "~15.4.10",
