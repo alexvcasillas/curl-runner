@@ -4,7 +4,9 @@
 //! are staged in a hidden sibling and moved in with one rename, and a step
 //! that fails after it takes everything back out.
 
-use crate::model::backend::{Backend, ReceivedShare, SharedCollection, SharedVar, SyncFile};
+use crate::model::backend::{
+    Backend, ReceivedShare, ShareLink, SharedCollection, SharedVar, SyncFile,
+};
 use crate::model::collection_meta::{CollectionMeta, VarMeta};
 use crate::model::environments::{DEFAULT_ENVIRONMENT, is_secret, write_env_var};
 use crate::model::received;
@@ -110,12 +112,16 @@ pub fn destination(shared_dir: &Path, org: &str, name: &str) -> PathBuf {
         .expect("a free name")
 }
 
-/// The local copy of the share with `token` this studio already has: it
-/// is recorded, and this Mac has its folder.
-pub fn already_added(backend: &dyn Backend, base: Option<&Path>, token: &str) -> Option<PathBuf> {
+/// The local copy of `link`'s share this studio already has: it is
+/// recorded, and this Mac has its folder.
+pub fn already_added(
+    backend: &dyn Backend,
+    base: Option<&Path>,
+    link: &ShareLink,
+) -> Option<PathBuf> {
     received::join(backend.received(), &received::load(base))
         .into_iter()
-        .find(|r| r.share.link.token == token)
+        .find(|r| r.share.link.same_share(link))
         .map(|r| r.root)
 }
 
@@ -149,6 +155,7 @@ pub async fn add_shared(
     let token = &shared.link.token;
     let local = received::LocalCopy {
         share_id: token.clone(),
+        server: Some(shared.link.server.clone()),
         root: done.root.clone(),
         collection_id: done.id.clone(),
     };
@@ -162,7 +169,7 @@ pub async fn add_shared(
     }
     let record = received_record(&shared, &snapshot.files);
     if let Err(e) = backend.add_received(record).await {
-        let _ = received::forget(base, token);
+        let _ = received::forget(base, &shared.link);
         rollback(base, &done, secrets);
         let shared_dir = base.join("shared");
         let _ = std::fs::remove_dir(&shared_dir);
@@ -730,7 +737,7 @@ mod tests {
         // The secret went to the Keychain only: no record or file has it.
         let json = serde_json::to_string(&received).unwrap();
         assert!(!json.contains("sk-live-4242"));
-        assert!(super::already_added(&*backend, Some(d.path()), &link.token).is_some());
+        assert!(super::already_added(&*backend, Some(d.path()), &link).is_some());
     }
 
     /// The form masked ACCOUNT_ID (secret when reviewed); the snapshot
@@ -1095,7 +1102,7 @@ pub fn remove_copy(
     }
     std::fs::remove_dir_all(&copy.root)
         .map_err(|e| format!("Couldn't remove {}: {e}", copy.root.display()))?;
-    received::forget(base, &copy.share.link.token)
+    received::forget(base, &copy.share.link)
         .map_err(|e| format!("Removed the folder, but couldn't update the list: {e}"))
 }
 
@@ -1117,6 +1124,7 @@ mod remove_tests {
             base.path(),
             received::LocalCopy {
                 share_id: "crsl_1".into(),
+                server: None,
                 root: root.clone(),
                 collection_id: "c1".into(),
             },

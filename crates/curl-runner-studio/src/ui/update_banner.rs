@@ -124,9 +124,10 @@ pub const UPDATING: &str = "Updating…";
 
 impl Workspace {
     /// The offer for the open received copy, if one is waiting.
-    pub(super) fn open_offer(&self) -> Option<(&str, &UpdateOffer)> {
-        let token = self.received.as_ref()?.share.link.token.as_str();
-        Some((token, self.update_offers.get(token)?))
+    pub(super) fn open_offer(&self) -> Option<(String, &UpdateOffer)> {
+        let key = self.received.as_ref()?.share.link.key();
+        let offer = self.update_offers.get(&key)?;
+        Some((key, offer))
     }
 
     /// The banner for the open copy, when a newer version waits.

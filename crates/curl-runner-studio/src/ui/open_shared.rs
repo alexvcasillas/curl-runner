@@ -312,7 +312,7 @@ impl OpenSharedView {
     }
 
     fn resolved(&mut self, shared: SharedCollection, window: &mut Window, cx: &mut Context<Self>) {
-        self.existing = already_added(&*self.backend, self.base.as_deref(), &shared.link.token);
+        self.existing = already_added(&*self.backend, self.base.as_deref(), &shared.link);
         self.inputs_for = None;
         self.set_fields(shared.variables.clone(), window, cx);
         self.shared = Some(shared);

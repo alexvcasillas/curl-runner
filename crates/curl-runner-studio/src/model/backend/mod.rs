@@ -478,6 +478,23 @@ pub struct ShareLink {
 }
 
 impl ShareLink {
+    /// The server as compared: no surrounding space or trailing `/`.
+    pub fn server_key(server: &str) -> &str {
+        server.trim().trim_end_matches('/')
+    }
+
+    /// Whether `other` is the same share: the same token on the same
+    /// server. A token alone could be any server's.
+    pub fn same_share(&self, other: &ShareLink) -> bool {
+        self.token == other.token
+            && Self::server_key(&self.server) == Self::server_key(&other.server)
+    }
+
+    /// One string per share (server and token), for in-memory maps.
+    pub fn key(&self) -> String {
+        format!("{} {}", Self::server_key(&self.server), self.token)
+    }
+
     /// `curl-runner://open[/team/collection]?server=&share=` or
     /// `https://{host}/s/{token}`; surrounding whitespace is ignored.
     ///

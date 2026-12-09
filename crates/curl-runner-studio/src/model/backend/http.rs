@@ -687,18 +687,18 @@ impl Backend for HttpBackend {
 
     fn add_received(&self, share: ReceivedShare) -> BoxFut<'_, ()> {
         ready(self.edit_received(|all| {
-            all.retain(|r| r.link.token != share.link.token);
+            all.retain(|r| !r.link.same_share(&share.link));
             all.push(share);
         }))
     }
 
     fn update_received(&self, share: ReceivedShare) -> BoxFut<'_, ()> {
-        ready(self.edit_received(|all| {
-            match all.iter_mut().find(|r| r.link.token == share.link.token) {
+        ready(self.edit_received(
+            |all| match all.iter_mut().find(|r| r.link.same_share(&share.link)) {
                 Some(r) => *r = share,
                 None => all.push(share),
-            }
-        }))
+            },
+        ))
     }
     fn dev(&self) -> Option<&dyn DevControls> {
         None
