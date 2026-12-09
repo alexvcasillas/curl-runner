@@ -9,7 +9,9 @@
 use axum::Json;
 use axum::extract::{Path, State};
 use chrono::{DateTime, Duration, Utc};
-use curl_runner_cloud_proto::{Access, BundleFile, ErrorCode, Input, SharedInfo, Snapshot};
+use curl_runner_cloud_proto::{
+    Access, BundleFile, ErrorCode, Input, SharedInfo, Snapshot, top_folders,
+};
 use serde::Serialize;
 use sqlx::types::Json as Jsonb;
 use uuid::Uuid;
@@ -340,18 +342,54 @@ async fn record_open(state: &AppState, shared: &Shared, auth: Option<&UserAuth>)
     }
 }
 
-async fn request_count(state: &AppState, version_id: Uuid) -> Result<u32, ApiError> {
-    let n: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM version_files WHERE version_id = $1 AND path <> ALL($2)",
-    )
-    .bind(version_id)
-    .bind(&CONFIG_FILES[..])
-    .fetch_one(&state.db)
-    .await?;
-    Ok(u32::try_from(n).unwrap_or(u32::MAX))
+/// What [`info_of`] adds about the current version's files.
+enum Detail {
+    /// The card a link opens: inputs and top folders too, so the studio
+    /// needs no snapshot to show it.
+    Card,
+    /// Inside a snapshot, which carries the files and inputs itself.
+    Bare,
 }
 
-async fn info_of(state: &AppState, shared: &Shared) -> Result<SharedInfo, ApiError> {
+async fn info_of(
+    state: &AppState,
+    shared: &Shared,
+    detail: Detail,
+) -> Result<SharedInfo, ApiError> {
+    let (requests, inputs, folders) = match detail {
+        Detail::Bare => {
+            let n: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM version_files WHERE version_id = $1 AND path <> ALL($2)",
+            )
+            .bind(shared.version_id)
+            .bind(&CONFIG_FILES[..])
+            .fetch_one(&state.db)
+            .await?;
+            (usize::try_from(n).unwrap_or(usize::MAX), None, None)
+        }
+        Detail::Card => {
+            let paths: Vec<String> = sqlx::query_scalar(
+                "SELECT path FROM version_files WHERE version_id = $1 ORDER BY path",
+            )
+            .bind(shared.version_id)
+            .fetch_all(&state.db)
+            .await?;
+            let inputs: Jsonb<Vec<Input>> =
+                sqlx::query_scalar("SELECT inputs FROM versions WHERE id = $1")
+                    .bind(shared.version_id)
+                    .fetch_one(&state.db)
+                    .await?;
+            let requests = paths
+                .iter()
+                .filter(|p| !CONFIG_FILES.contains(&p.as_str()))
+                .count();
+            (
+                requests,
+                Some(inputs.0),
+                Some(top_folders(paths.iter().map(String::as_str))),
+            )
+        }
+    };
     Ok(SharedInfo {
         team: shared.team_name.clone(),
         team_slug: shared.team_slug.clone(),
@@ -360,8 +398,10 @@ async fn info_of(state: &AppState, shared: &Shared) -> Result<SharedInfo, ApiErr
         description: shared.description.clone(),
         version: u32::try_from(shared.version).unwrap_or_default(),
         updated_at: shared.published_at,
-        request_count: request_count(state, shared.version_id).await?,
+        request_count: u32::try_from(requests).unwrap_or(u32::MAX),
         access: shared.access,
+        inputs,
+        folders,
     })
 }
 
@@ -373,7 +413,7 @@ pub(super) async fn info(
 ) -> Result<Json<SharedInfo>, ApiError> {
     let shared = resolve(&state, &ip, auth.as_ref(), &token).await?;
     record_open(&state, &shared, auth.as_ref()).await;
-    Ok(Json(info_of(&state, &shared).await?))
+    Ok(Json(info_of(&state, &shared, Detail::Card).await?))
 }
 
 pub(super) async fn snapshot(
@@ -396,7 +436,7 @@ pub(super) async fn snapshot(
         .fetch_one(&state.db)
         .await?;
     Ok(Json(Snapshot {
-        info: info_of(&state, &shared).await?,
+        info: info_of(&state, &shared, Detail::Bare).await?,
         files: files
             .into_iter()
             .map(|(path, text)| BundleFile { path, text })

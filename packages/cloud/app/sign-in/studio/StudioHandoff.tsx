@@ -4,7 +4,6 @@ import { useState, useTransition } from 'react';
 import { Badge } from '@/components/AuthMessage';
 import { Button } from '@/components/Button';
 import { ButtonLink } from '@/components/ButtonLink';
-import { CopyField } from '@/components/CopyField';
 import { Notice } from '@/components/Notice';
 import { external } from '@/lib/routes';
 import { mintStudioLink } from '../handoff';
@@ -14,7 +13,7 @@ import { mintStudioLink } from '../handoff';
  * echoing the `state` the studio started its sign-in with.
  */
 export function StudioHandoff({ email, state }: { email: string; state: string | null }) {
-  const [opened, setOpened] = useState<{ code: string; url: string } | null>(null);
+  const [opened, setOpened] = useState<{ url: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, run] = useTransition();
 
@@ -23,7 +22,7 @@ export function StudioHandoff({ email, state }: { email: string; state: string |
     run(async () => {
       const r = await mintStudioLink(state);
       if (r.ok) {
-        setOpened({ code: r.code, url: r.url });
+        setOpened({ url: r.url });
         window.location.href = r.url;
       } else {
         setError(r.message);
@@ -64,14 +63,10 @@ export function StudioHandoff({ email, state }: { email: string; state: string |
         </Button>
       )}
       {opened ? (
-        <>
-          <Notice tone="info">
-            Studio didn’t open? The studio may not be installed on this Mac.{' '}
-            <a href={external.download}>Download it</a>, then sign in from its welcome screen. Or
-            paste this code in the studio. It works once and expires in 2 minutes.
-          </Notice>
-          <CopyField variant="secret" label="code" value={opened.code} />
-        </>
+        <Notice tone="info">
+          Studio didn’t open? The studio may not be installed on this Mac.{' '}
+          <a href={external.download}>Download it</a>, then sign in from its welcome screen.
+        </Notice>
       ) : null}
     </div>
   );

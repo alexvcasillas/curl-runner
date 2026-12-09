@@ -104,7 +104,8 @@ impl Merge {
 /// hash`). Per file, with L the client's hash, B its base and S the server's:
 /// L = S → nothing; B = S → take the client's; L = B → the server's goes back
 /// (a pull, or a delete when S is gone); otherwise a conflict. A deletion
-/// applies only while S = B; a server copy changed since comes back.
+/// applies only while S = B; a server copy changed since is a conflict, so
+/// the client chooses between its deletion and the teammate's edit.
 /// Server files the client never mentioned are pulled.
 ///
 /// Assumes paths are unique across `files` and `deleted`.
@@ -133,7 +134,7 @@ pub fn merge(server: &HashMap<String, String>, request: &SyncRequest) -> Merge {
         match server.get(&d.path) {
             None => {}
             Some(s) if *s == d.base => out.remove.push(d.path.clone()),
-            Some(_) => out.pull.push(d.path.clone()),
+            Some(_) => out.conflicts.push(d.path.clone()),
         }
     }
     for path in server.keys() {
@@ -275,8 +276,9 @@ mod tests {
             &req(vec![], &[("a.yaml", "1"), ("b.yaml", "4"), ("c.yaml", "9")]),
         );
         assert_eq!(m.remove, ["a.yaml"]);
-        // Changed on the server since: it comes back.
-        assert_eq!(m.pull, ["b.yaml"]);
+        // Changed on the server since: the client decides, nothing is pulled.
+        assert_eq!(m.conflicts, ["b.yaml"]);
+        assert!(m.pull.is_empty());
         assert!(m.changes_server());
     }
 

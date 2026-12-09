@@ -468,7 +468,7 @@ pub fn plan_update(root: &Path, files: Vec<SyncFile>) -> Result<UpdatePlan, Stri
     let mut plan = UpdatePlan::default();
     for f in &files {
         match local.get(f.rel.as_path()) {
-            None if scan.too_big.contains(&f.rel) || scan.unreadable.contains(&f.rel) => {
+            None if scan.kept_local().any(|r| *r == f.rel) || scan.unreadable.contains(&f.rel) => {
                 plan.changed.push(f.rel.clone())
             }
             None => plan.added.push(f.rel.clone()),
