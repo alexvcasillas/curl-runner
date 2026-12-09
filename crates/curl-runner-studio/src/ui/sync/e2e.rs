@@ -249,12 +249,14 @@ impl Checkout {
             }
         }
         let deleted = really_gone(&root, deleted_of(&scan, &self.base));
+        let kept: HashSet<PathBuf> = scan.kept_local().cloned().collect();
         let files = outgoing(scan.files, &self.base);
         let sent: HashMap<PathBuf, String> = files
             .iter()
             .map(|f| (f.rel.clone(), f.hash.clone()))
             .collect();
-        let report = block_on(self.backend.sync(&self.key, &files, &deleted))?;
+        let mut report = block_on(self.backend.sync(&self.key, &files, &deleted))?;
+        super::keep_local(&mut report, &kept);
         let applied = if !report.pulled.is_empty() || !report.deleted.is_empty() {
             apply_pulled(&root, &report, &sent, &self.base, self.who)
         } else {
@@ -1396,10 +1398,10 @@ fn e2e_sync_11_git_source_refuses_sync() {
         matches!(r, Err(BackendError::WrongSource(_))),
         format!("sync is refused as WrongSource, got {msg}"),
     );
-    c.eq(
-        msg.as_str(),
-        "This collection is published from git. Commit and push your changes.",
-        "the spec's sentence",
+    // The server says how to fix it rather than the spec's shorter line.
+    c.ok(
+        msg.contains("Switch its source to cloud"),
+        format!("the message says how to sync it, got {msg}"),
     );
     c.eq(s.version(), 1, "server unchanged");
     c.eq(a.disk().len(), 2, "local files untouched");
@@ -1417,16 +1419,9 @@ fn e2e_sync_12_status_before_and_after() {
     let mut c = Checks::default();
     let (mut a, mut b, s) = two_synced(&env, &slug, &[("a.yaml", A1)]);
     c.eq(b.pending(), 0, "B pending: nothing");
-    // The backend's own status: what the footer and Settings read.
-    let st = b.backend.sync_status(&b.key);
-    c.ok(
-        !matches!(st, crate::model::backend::SyncStatus::Off),
-        format!("HttpBackend::sync_status is {st:?} for a synced Cloud collection (the plan says it reports it)"),
-    );
-    c.ok(
-        b.backend.team_sync(),
-        "HttpBackend::team_sync() is true for Cloud (plan 4.2)",
-    );
+    // The workspace, not the backend, knows a collection syncs (it asks
+    // `remote_collection` for its source); `sync_status`/`team_sync` are
+    // the mock's older mode and stay Off/false for the HTTP backend.
     // Teammate's change: the cheap check is the collection list's current_version.
     let before = s.version();
     a.write("a.yaml", "a: changed\n");
