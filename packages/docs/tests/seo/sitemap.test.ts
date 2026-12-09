@@ -28,7 +28,17 @@ describe('sitemap', () => {
   beforeEach(() => dates.clear());
 
   it('lists the marketing routes', () => {
-    for (const path of ['', '/alternatives', '/downloads', '/tools-database', '/changelog']) {
+    for (const path of [
+      '',
+      '/alternatives',
+      '/alternatives/postman',
+      '/alternatives/insomnia',
+      '/alternatives/bruno',
+      '/alternatives/curl',
+      '/downloads',
+      '/tools-database',
+      '/changelog',
+    ]) {
       expect(urls).toContain(`${BASE}${path}`);
     }
   });
