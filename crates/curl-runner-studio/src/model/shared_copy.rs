@@ -520,6 +520,112 @@ pub fn apply_update(root: &Path, plan: &UpdatePlan) -> Result<(), String> {
     swap_in(&tmp, root, &old, |from, to| std::fs::rename(from, to))
 }
 
+/// What [`recover_leftovers`] did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Recovered {
+    /// Copies moved back from an update that stopped halfway.
+    pub restored: Vec<PathBuf>,
+    /// Hidden folders of an add or update that never finished, removed.
+    pub removed: Vec<PathBuf>,
+}
+
+/// After a crash or force quit: finishes what an add ([`materialize`]) or
+/// an update ([`apply_update`]) left behind next to the received copies,
+/// in `base/shared` and beside every recorded copy. A copy moved aside
+/// whose folder is missing goes back (the update never happened; it is
+/// offered again); every other leftover is removed. Run it before the
+/// studio opens anything; this process's own folders are never touched.
+pub fn recover_leftovers(base: &Path) -> Recovered {
+    // The studio's own folder: any leftover. Beside a copy kept elsewhere:
+    // only that copy's, never a folder of the customer's.
+    let mut dirs: Vec<(PathBuf, Option<Vec<String>>)> = vec![(base.join("shared"), None)];
+    for copy in received::load(Some(base)) {
+        let (Some(parent), Some(name)) = (copy.root.parent(), copy.root.file_name()) else {
+            continue;
+        };
+        let name = name.to_string_lossy().into_owned();
+        match dirs.iter_mut().find(|(d, _)| d == parent) {
+            Some((_, Some(stems))) => stems.push(name),
+            Some((_, None)) => {}
+            None => dirs.push((parent.to_path_buf(), Some(vec![name]))),
+        }
+    }
+    let me = std::process::id();
+    let mut out = Recovered::default();
+    for (dir, stems) in dirs {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut leftovers: Vec<(PathBuf, Leftover)> = entries
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let l = Leftover::parse(&name)?;
+                let ours = stems.as_ref().is_none_or(|s| s.contains(&l.stem));
+                (l.pid != me && ours).then(|| (e.path(), l))
+            })
+            .collect();
+        // Copies moved aside first, so a missing folder is put back before
+        // anything else is cleared.
+        leftovers.sort_by_key(|(_, l)| l.kind != LeftoverKind::Old);
+        for (path, l) in leftovers {
+            let root = dir.join(&l.stem);
+            if l.kind == LeftoverKind::Old && !root.exists() {
+                match std::fs::rename(&path, &root) {
+                    Ok(()) => out.restored.push(root),
+                    Err(e) => log::warn!("couldn't move {} back: {e}", path.display()),
+                }
+                continue;
+            }
+            match std::fs::remove_dir_all(&path) {
+                Ok(()) => out.removed.push(path),
+                Err(e) => log::warn!("couldn't remove {}: {e}", path.display()),
+            }
+        }
+    }
+    out
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LeftoverKind {
+    /// `materialize`'s staging folder.
+    Add,
+    /// `apply_update`'s staged snapshot.
+    Update,
+    /// `apply_update`'s copy moved aside.
+    Old,
+}
+
+/// `.{stem}.{pid}.{seq}.tmp`, `.{stem}.update.{pid}.{seq}.tmp` or
+/// `.{stem}.old.{pid}.{seq}.tmp`.
+#[derive(Debug, PartialEq, Eq)]
+struct Leftover {
+    stem: String,
+    kind: LeftoverKind,
+    pid: u32,
+}
+
+impl Leftover {
+    fn parse(name: &str) -> Option<Self> {
+        let rest = name.strip_prefix('.')?.strip_suffix(".tmp")?;
+        let (rest, seq) = rest.rsplit_once('.')?;
+        let (rest, pid) = rest.rsplit_once('.')?;
+        seq.parse::<u64>().ok()?;
+        let pid = pid.parse::<u32>().ok()?;
+        let (stem, kind) = match rest.rsplit_once('.') {
+            Some((stem, "update")) => (stem, LeftoverKind::Update),
+            Some((stem, "old")) => (stem, LeftoverKind::Old),
+            _ => (rest, LeftoverKind::Add),
+        };
+        (!stem.is_empty()).then(|| Leftover {
+            stem: stem.to_string(),
+            kind,
+            pid,
+        })
+    }
+}
+
 /// Moves `root` aside to `old` and the staged `tmp` into its place with
 /// `rename`, then drops `old`. A failed second move puts `old` back; should
 /// that fail too, the error says where the copy is now.
@@ -629,9 +735,117 @@ pub fn duplicate(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn leftover_names_parse() {
+        let l = |name| Leftover::parse(name);
+        assert_eq!(
+            l(".acme-pay.123.4.tmp"),
+            Some(Leftover {
+                stem: "acme-pay".into(),
+                kind: LeftoverKind::Add,
+                pid: 123
+            })
+        );
+        assert_eq!(
+            l(".acme-pay.update.123.4.tmp").map(|l| l.kind),
+            Some(LeftoverKind::Update)
+        );
+        assert_eq!(
+            l(".my.copy.old.9.0.tmp"),
+            Some(Leftover {
+                stem: "my.copy".into(),
+                kind: LeftoverKind::Old,
+                pid: 9
+            })
+        );
+        for not in [
+            "acme-pay",
+            ".acme-pay",
+            ".git",
+            ".x.tmp",
+            ".a.b.c.tmp",
+            "..1.2.tmp",
+        ] {
+            assert_eq!(l(not), None, "{not}");
+        }
+    }
+
+    /// A crash between the two renames of an update: the copy is put back.
+    /// After the second rename: the old folder goes. Staging folders of an
+    /// add or update go. This process's own, and anything else, stay.
+    #[test]
+    fn recover_leftovers_puts_back_a_copy_and_clears_the_rest() {
+        let base = tempfile::tempdir().unwrap();
+        let shared = base.path().join("shared");
+        let mk = |name: &str| {
+            let p = shared.join(name);
+            std::fs::create_dir_all(&p).unwrap();
+            std::fs::write(p.join("a.yaml"), name).unwrap();
+            p
+        };
+        // Halfway: moved aside, the new one never moved in.
+        mk(".halfway.old.1.0.tmp");
+        mk(".halfway.update.1.0.tmp");
+        // Done but not cleaned up.
+        mk("done");
+        mk(".done.old.1.1.tmp");
+        // An add that never finished.
+        mk(".added.1.2.tmp");
+        // Ours, and a user's own hidden folder.
+        let mine = mk(&format!(".live.update.{}.0.tmp", std::process::id()));
+        let theirs = mk(".notes");
+        let r = recover_leftovers(base.path());
+        assert_eq!(r.restored, [shared.join("halfway")]);
+        assert_eq!(
+            std::fs::read_to_string(shared.join("halfway/a.yaml")).unwrap(),
+            ".halfway.old.1.0.tmp",
+            "the copy as it was before the update"
+        );
+        let mut removed = r.removed.clone();
+        removed.sort();
+        let mut want = [
+            ".added.1.2.tmp",
+            ".done.old.1.1.tmp",
+            ".halfway.update.1.0.tmp",
+        ]
+        .map(|n| shared.join(n))
+        .to_vec();
+        want.sort();
+        assert_eq!(removed, want);
+        assert!(shared.join("done/a.yaml").is_file());
+        assert!(mine.is_dir() && theirs.is_dir());
+        // Nothing left: a second run does nothing.
+        assert_eq!(recover_leftovers(base.path()), Recovered::default());
+    }
+
+    /// A recorded copy outside `base/shared` is looked after too.
+    #[test]
+    fn recover_leftovers_beside_recorded_copies() {
+        let base = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let root = elsewhere.path().join("copy");
+        received::record(
+            base.path(),
+            received::LocalCopy {
+                share_id: "crsl_1".into(),
+                root: root.clone(),
+                collection_id: "c1".into(),
+            },
+        )
+        .unwrap();
+        std::fs::create_dir(elsewhere.path().join(".copy.old.1.0.tmp")).unwrap();
+        // Not the copy's: the customer's, whatever its name.
+        let theirs = elsewhere.path().join(".other.1.0.tmp");
+        std::fs::create_dir(&theirs).unwrap();
+        let r = recover_leftovers(base.path());
+        assert_eq!(r.restored, [root.clone()]);
+        assert!(root.is_dir());
+        assert!(r.removed.is_empty() && theirs.is_dir());
+    }
     use super::{
-        CollectionMeta, SharedCollection, SyncFile, destination, materialize, rollback,
-        service_name, slug, sync_base,
+        CollectionMeta, Leftover, LeftoverKind, Recovered, SharedCollection, SyncFile, destination,
+        materialize, received, recover_leftovers, rollback, service_name, slug, sync_base,
     };
     use crate::model::backend::SharedVar;
     use crate::model::secrets::MemorySecrets;
