@@ -67,6 +67,7 @@ curl-runner is a monorepo: a Rust workspace for the CLI and a pnpm workspace for
 crates/
 ├── curl-runner/         # CLI binary (args, commands, output, wizard)
 ├── curl-runner-core/    # Parser, executor, transport (libcurl), validation
+├── curl-runner-wasm/    # The converters as WebAssembly, for the site's /tools pages
 └── testkit/             # Local test server and helpers
 packages/
 ├── cli/                 # npm wrapper of the native binary (@curl-runner/cli)
@@ -90,6 +91,13 @@ cargo test --workspace               # or: pnpm test
 # Documentation site
 pnpm --filter @curl-runner/docs dev         # Development server
 pnpm --filter @curl-runner/docs build       # Build documentation site
+
+# Browser converters (/tools): rebuild after changing curl-runner-core's convert
+# module, then commit packages/docs/lib/converters and public/converters. Needs
+# the wasm32-unknown-unknown target and wasm-bindgen-cli at Cargo.lock's version;
+# wasm-opt (binaryen) is optional and shrinks the module. CI fails when the
+# committed glue is out of date.
+scripts/build-converters.sh
 
 # Code quality (TypeScript: docs site and tooling)
 pnpm format           # Format with Biome

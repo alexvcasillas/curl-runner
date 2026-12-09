@@ -41,6 +41,8 @@ describe('scripts/ci-changes.sh', () => {
     'rust-toolchain.toml',
     '.github/workflows/tests.yml',
     'scripts/ci-changes.sh',
+    'scripts/build-converters.sh',
+    'crates/curl-runner-wasm/src/lib.rs',
   ])('treats %s as a Rust change', (file) => {
     expect(run([file]).rust).toBe('true');
   });

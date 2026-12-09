@@ -22,7 +22,7 @@ js=false
 while IFS= read -r path || [ -n "$path" ]; do
   case "$path" in
     '') continue ;;
-    crates/* | Cargo.toml | Cargo.lock | rust-toolchain* | .cargo/* | .github/workflows/tests.yml | scripts/ci-changes.sh)
+    crates/* | Cargo.toml | Cargo.lock | rust-toolchain* | .cargo/* | .github/workflows/tests.yml | scripts/ci-changes.sh | scripts/build-converters.sh)
       rust=true ;;
   esac
   case "$path" in

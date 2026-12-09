@@ -133,6 +133,36 @@ jobs:
         if: runner.os == 'Linux'
         run: CURL_RUNNER_BIN=$PWD/target/debug/curl-runner pnpm --filter @curl-runner/docs test examples
 
+      # The docs site's converters are curl-runner-core without libcurl, built
+      # to WebAssembly (scripts/build-converters.sh). Rebuild them, check the
+      # committed glue still matches, and run the site's tests against them.
+      - name: Clippy (core without libcurl)
+        if: runner.os == 'Linux' && needs.changes.outputs.rust == 'true'
+        run: cargo clippy -p curl-runner-core --no-default-features --all-targets -- -D warnings
+
+      - name: wasm-bindgen version
+        id: wasm-bindgen
+        if: runner.os == 'Linux' && needs.changes.outputs.rust == 'true'
+        run: echo "version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')" >> "$GITHUB_OUTPUT"
+
+      - name: Install wasm-bindgen
+        if: runner.os == 'Linux' && needs.changes.outputs.rust == 'true'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
+
+      - name: Build converters
+        if: runner.os == 'Linux' && needs.changes.outputs.rust == 'true'
+        run: |
+          rustup target add wasm32-unknown-unknown
+          scripts/build-converters.sh
+          git diff --exit-code -- packages/docs/lib/converters \
+            || { echo "::error::Run scripts/build-converters.sh and commit packages/docs/lib/converters and public/converters"; exit 1; }
+
+      - name: Test converters
+        if: runner.os == 'Linux' && needs.changes.outputs.rust == 'true'
+        run: pnpm --filter @curl-runner/docs test converters
+
   # Reports the required "Rust (<os>)" checks for OSes this change doesn't need.
   rust-skipped:
     name: Rust (${{ matrix.os }})
