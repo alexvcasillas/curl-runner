@@ -1,7 +1,15 @@
 ---
-title: Installation
-description: "Install curl-runner on macOS, Linux or Windows with the install script, Homebrew, npm, cargo or a pre-built binary, then verify the install."
+title: Install curl-runner
+description: "Install curl-runner on macOS, Linux or Windows. It is its own native binary with libcurl built in, so you do not need curl, Node.js or Bun."
 ---
+
+## curl-runner is not curl
+
+`curl-runner` is a separate program from the `curl` command. It runs HTTP requests that you describe in YAML files, with checks, retries and reports. It uses libcurl, the library behind `curl`, but links it into the binary at build time.
+
+So you do not install curl first, and a missing or old system `curl` does not affect it. If you are looking for the `curl` command itself, get it from your OS package manager or [curl.se](https://curl.se). This page installs `curl-runner`.
+
+One small exception. The one-line script for macOS and Linux below downloads the binary with the `curl` already on your machine. If you have none, use Homebrew, npm or a [binary download](#binary-downloads) instead. The PowerShell installer and every package manager route skip that step.
 
 ## Prerequisites
 
@@ -81,7 +89,7 @@ cargo install curl-runner --locked
 
 ## Binary Downloads
 
-Standalone executables with no dependencies are attached to every release. Pick your platform on the [downloads page](/downloads), or from [GitHub Releases](https://github.com/alexvcasillas/curl-runner/releases/latest).
+Standalone executables with no dependencies are attached to every release. Any downloader works, including a browser. Pick your platform on the [downloads page](/downloads), or from [GitHub Releases](https://github.com/alexvcasillas/curl-runner/releases/latest).
 
 ### Installation Instructions
 
@@ -170,6 +178,17 @@ After installation, verify that `curl-runner` is working correctly:
 curl-runner --version
 ```
 
+It prints a version such as `2.14.0`. To check the whole path, from the binary to HTTPS, save this as `hello.yaml` and run `curl-runner hello.yaml`:
+
+```yaml title="hello.yaml"
+request:
+  name: Hello httpbin
+  url: https://httpbin.org/get
+  method: GET
+```
+
+The [Quick Start](/docs/quick-start) takes it from here. If your endpoint is flaky, add a `retry` block, as shown in [retry failed requests](/docs/features/retry-mechanism).
+
 ## Platform Support
 
 - **Linux:** Ubuntu 20.04+, CentOS 8+, Alpine Linux
@@ -180,7 +199,7 @@ curl-runner --version
 
 ### Command not found
 
-If you get "curl-runner: command not found", ensure that the installation directory is in your PATH.
+If you get "curl-runner: command not found", ensure that the installation directory is in your PATH. The install script puts the binary in `~/.local/bin`.
 
 ```bash
 # Check if curl-runner is in PATH
@@ -208,6 +227,9 @@ Now that curl-runner is installed, here's how to get started.
   </Card>
   <Card title="YAML Configuration" href="/docs/yaml-structure">
     Learn the configuration file format and structure.
+  </Card>
+  <Card title="Retry failed requests" href="/docs/features/retry-mechanism">
+    Retry flaky endpoints with a delay and backoff.
   </Card>
   <Card title="Basic Examples" href="/docs/examples/basic">
     Copy-paste examples for common HTTP operations.

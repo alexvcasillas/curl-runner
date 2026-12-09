@@ -35,6 +35,13 @@ describe('downloads page', () => {
     expect(html).toContain('SHA256SUMS.txt</a>');
   });
 
+  it('says curl-runner is not curl and links the installation guide', async () => {
+    getLatestRelease.mockResolvedValue(parseRelease(fixture));
+    const html = await render();
+    expect(html).toContain('its own program, not the curl command');
+    expect(html).toContain('href="/docs/installation"');
+  });
+
   it('shows the studio dmg link, the cask command and macOS 12+', async () => {
     getLatestRelease.mockResolvedValue(parseRelease(fixture230));
     const html = await render();

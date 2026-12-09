@@ -29,6 +29,14 @@ describe('feature page', () => {
     expect(html).toContain('retryableStatuses');
   });
 
+  it('renders the related guides on the retry page', async () => {
+    const html = await render('retry-mechanism');
+    expect(html).toContain('Related guides');
+    expect(html).toContain('href="/docs/installation"');
+    expect(html).toContain('href="/docs/quick-start"');
+    expect(html).toContain('href="/features/response-validation"');
+  });
+
   it('renders the retry mechanism page', async () => {
     const html = await render('retry-mechanism');
     expect(html).toContain('Flaky networks shouldn’t fail your suite.');
