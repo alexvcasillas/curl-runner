@@ -406,7 +406,7 @@ fn received(link: &ShareLink, version: u32) -> ReceivedShare {
 }
 
 #[test]
-fn received_records_are_kept_by_token() {
+fn received_records_are_kept_by_share() {
     let d = tempfile::tempdir().unwrap();
     let b = mock(d.path());
     let link = ShareLink {
@@ -418,6 +418,35 @@ fn received_records_are_kept_by_token() {
     assert_eq!(b.received(), [received(&link, 2)]);
     block_on(b.update_received(received(&link, 3))).unwrap();
     assert_eq!(mock(d.path()).received(), [received(&link, 3)], "persisted");
+}
+
+/// The same token from another server is another share: adding it keeps
+/// the first, and updating it leaves the first alone.
+#[test]
+fn received_records_with_the_same_token_on_two_servers_are_two() {
+    let d = tempfile::tempdir().unwrap();
+    let b = mock(d.path());
+    let ours = ShareLink {
+        server: MOCK_SERVER.into(),
+        token: fixtures::SHIPPING_TOKEN.into(),
+    };
+    let theirs = ShareLink {
+        server: "https://evil.example".into(),
+        ..ours.clone()
+    };
+    block_on(b.add_received(received(&ours, 1))).unwrap();
+    block_on(b.add_received(received(&theirs, 7))).unwrap();
+    assert_eq!(b.received(), [received(&ours, 1), received(&theirs, 7)]);
+    block_on(b.update_received(received(&theirs, 8))).unwrap();
+    assert_eq!(b.received(), [received(&ours, 1), received(&theirs, 8)]);
+    // A trailing slash is the same server.
+    let spelled = ShareLink {
+        server: format!("{MOCK_SERVER}/"),
+        ..ours.clone()
+    };
+    block_on(b.update_received(received(&spelled, 2))).unwrap();
+    assert_eq!(b.received()[0].version, 2);
+    assert_eq!(b.received().len(), 2);
 }
 
 #[test]
