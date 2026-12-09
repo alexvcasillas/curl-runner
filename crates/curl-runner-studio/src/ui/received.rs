@@ -322,7 +322,7 @@ impl Workspace {
                 .received_all
                 .iter()
                 .chain(self.received.as_ref())
-                .any(|r| r.share.link.token == token && r.share.version >= version)
+                .any(|r| r.share.link.key() == token && r.share.version >= version)
     }
 
     fn update_checked(

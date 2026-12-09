@@ -838,6 +838,7 @@ mod tests {
             base.path(),
             received::LocalCopy {
                 share_id: "crsl_1".into(),
+                server: None,
                 root: root.clone(),
                 collection_id: "c1".into(),
             },

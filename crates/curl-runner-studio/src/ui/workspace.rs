@@ -1239,7 +1239,7 @@ impl Workspace {
         self.updating.as_deref().is_some_and(|token| {
             self.received
                 .as_ref()
-                .is_some_and(|r| r.share.link.token == token)
+                .is_some_and(|r| r.share.link.key() == token)
         })
     }
 
