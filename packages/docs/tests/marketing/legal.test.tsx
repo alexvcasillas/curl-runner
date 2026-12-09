@@ -45,7 +45,7 @@ describe('privacy page', () => {
     }
     expect(PROCESSORS.map((p) => p.name)).toEqual(
       expect.arrayContaining([
-        'Hetzner',
+        'OVHcloud',
         'Stripe',
         'Amazon SES',
         'GitHub',
@@ -118,5 +118,13 @@ describe('website analytics', () => {
     const { container } = render(<PrivacyPage />);
     expect(container.textContent).not.toContain('Vercel Web Analytics');
     expect(container.textContent).toContain('counts page views with Supapulse');
+  });
+});
+
+describe('cloud hosting', () => {
+  it('names the host and country the Cloud servers actually run in', () => {
+    const { container } = render(<PrivacyPage />);
+    expect(container.textContent).toContain('The Cloud database runs on servers in France.');
+    expect(container.textContent).not.toMatch(/Germany|Hetzner/);
   });
 });

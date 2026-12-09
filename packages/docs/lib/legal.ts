@@ -7,7 +7,7 @@ export const CONTACT_EMAIL = 'hello@curl-runner.com';
 export { CLOUD_URL } from './site';
 
 export const PROCESSORS: { name: string; purpose: string }[] = [
-  { name: 'Hetzner', purpose: 'Servers for curl-runner Cloud and its database, in Germany' },
+  { name: 'OVHcloud', purpose: 'Servers for curl-runner Cloud and its database, in France' },
   { name: 'Stripe', purpose: 'Checkout, subscriptions, invoices, tax and the billing portal' },
   { name: 'Amazon SES', purpose: 'Sends Cloud emails: sign-in codes, invites and billing notices' },
   { name: 'GitHub', purpose: 'Sign-in with GitHub, if you use it' },

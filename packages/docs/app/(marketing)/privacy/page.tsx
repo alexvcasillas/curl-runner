@@ -102,7 +102,7 @@ const sections: LegalSection[] = [
           with the admin’s IP address.
         </p>
         <p className="m-0">
-          The Cloud database runs on servers in Germany. Only the people who run curl-runner Cloud
+          The Cloud database runs on servers in France. Only the people who run curl-runner Cloud
           can reach it, and we look at your data only to give you support, when the law requires it,
           or to keep the service secure.
         </p>
