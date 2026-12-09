@@ -210,7 +210,8 @@ enum Verdict {
 }
 
 fn verdict(scan: &SyncScan, base: &SyncBase) -> Verdict {
-    let nothing = scan.files.is_empty() && scan.too_big.is_empty() && scan.unreadable.is_empty();
+    let nothing =
+        scan.files.is_empty() && scan.kept_local().next().is_none() && scan.unreadable.is_empty();
     if !scan.root_ok {
         Verdict::CantRead
     } else if nothing && !base.files.is_empty() {
@@ -239,14 +240,14 @@ fn pending_of(scan: &SyncScan, base: &SyncBase, held: &HashSet<PathBuf>, deletio
     changed + deleted
 }
 
-/// The base paths the scan did not see at all (too-big and unreadable files
-/// are still there), with their base hash.
+/// The base paths the scan did not see at all (too-big, refused and
+/// unreadable files are still there), with their base hash.
 fn deleted_of(scan: &SyncScan, base: &SyncBase) -> Vec<SyncDeletion> {
     let here: HashSet<&Path> = scan
         .files
         .iter()
         .map(|f| f.rel.as_path())
-        .chain(scan.too_big.iter().map(PathBuf::as_path))
+        .chain(scan.kept_local().map(PathBuf::as_path))
         .chain(scan.unreadable.iter().map(PathBuf::as_path))
         .collect();
     let mut gone: Vec<SyncDeletion> = base
@@ -291,6 +292,17 @@ fn outgoing(files: Vec<SyncFile>, base: &SyncBase) -> Vec<SyncFile> {
             f.with_base(b)
         })
         .collect()
+}
+
+/// Drops the server's copy of, or deletion of, a file kept local (too big
+/// or refused): the sync never sent it, so the server's answer for it must
+/// not overwrite or remove it, or raise a conflict nobody can resolve.
+fn keep_local(report: &mut SyncReport, kept: &HashSet<PathBuf>) {
+    if kept.is_empty() {
+        return;
+    }
+    report.pulled.retain(|f| !kept.contains(&f.rel));
+    report.deleted.retain(|rel| !kept.contains(rel));
 }
 
 /// What [`apply_pulled`] did on disk.
@@ -740,6 +752,7 @@ impl Workspace {
             for rel in &scan.too_big {
                 log::info!("sync: {} stays local (over 1 MB)", rel.display());
             }
+            let kept: HashSet<PathBuf> = scan.kept_local().cloned().collect();
             let files = outgoing(scan.files, &base);
             let sent: HashMap<PathBuf, String> = files
                 .iter()
@@ -751,7 +764,10 @@ impl Workspace {
             }) else {
                 return;
             };
-            let result = call.await;
+            let result = call.await.map(|mut report| {
+                keep_local(&mut report, &kept);
+                report
+            });
             let (result, applied) = match result {
                 Ok(report) if !report.pulled.is_empty() || !report.deleted.is_empty() => {
                     let s = sent.clone();
@@ -976,8 +992,8 @@ impl Workspace {
 mod tests {
     use super::{
         HashMap, HashSet, Path, PathBuf, SyncBase, SyncDeletion, SyncFile, SyncLine, SyncReport,
-        SyncScan, Utc, Verdict, apply_pulled, deleted_of, pending_of, really_gone, verdict,
-        writable,
+        SyncScan, Utc, Verdict, apply_pulled, deleted_of, keep_local, pending_of, really_gone,
+        verdict, writable,
     };
 
     #[test]
@@ -1066,6 +1082,26 @@ mod tests {
         }
     }
 
+    /// A file grown past 1 MB (or renamed to a name the server refuses)
+    /// isn't sent; the server's copy of it must not come back as a pull, a
+    /// deletion or a conflict.
+    #[test]
+    fn keep_local_drops_the_servers_answer_for_unsent_files() {
+        let mut report = SyncReport {
+            pulled: vec![
+                SyncFile::new("big.yaml", "old"),
+                SyncFile::new("a.yaml", "new"),
+            ],
+            deleted: vec!["a:b.yaml".into(), "gone.yaml".into()],
+            ..SyncReport::default()
+        };
+        let kept = HashSet::from([PathBuf::from("big.yaml"), PathBuf::from("a:b.yaml")]);
+        keep_local(&mut report, &kept);
+        let pulled: Vec<_> = report.pulled.iter().map(|f| f.rel.clone()).collect();
+        assert_eq!(pulled, [PathBuf::from("a.yaml")]);
+        assert_eq!(report.deleted, [PathBuf::from("gone.yaml")]);
+    }
+
     #[test]
     fn pending_counts_changed_and_new_files_not_held_ones() {
         let scan = SyncScan {
@@ -1076,6 +1112,7 @@ mod tests {
             ],
             too_big: vec!["huge.yaml".into()],
             unreadable: vec!["locked.yaml".into()],
+            refused: vec!["a:b.yaml".into()],
             root_ok: true,
         };
         let h = SyncFile::hash_of;
@@ -1083,14 +1120,15 @@ mod tests {
         let held = HashSet::from([PathBuf::from("c.yaml")]);
         assert_eq!(pending_of(&scan, &synced, &held, true), 1);
         assert_eq!(pending_of(&scan, &synced, &HashSet::new(), true), 2);
-        // Deletions: in the base, not seen at all (too big or unreadable
-        // files are still there).
+        // Deletions: in the base, not seen at all (too big, refused or
+        // unreadable files are still there).
         let base = base_of(&[
             ("a.yaml", h("a")),
             ("b.yaml", h("old")),
             ("gone.yaml", "1".to_string()),
             ("huge.yaml", "2".to_string()),
             ("locked.yaml", "3".to_string()),
+            ("a:b.yaml", "4".to_string()),
         ]);
         let gone = deleted_of(&scan, &base);
         assert_eq!(

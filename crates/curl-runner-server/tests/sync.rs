@@ -202,10 +202,16 @@ async fn deletions(pool: PgPool) {
     )
     .await;
     assert_eq!(paths(&body["deleted"]), ["a.yaml"]);
-    // Sam edits b.yaml; Ada deleted it meanwhile: it comes back, not lost.
+    // Sam edits b.yaml; Ada deleted it meanwhile: a conflict with Sam's
+    // copy, so Ada chooses. The server keeps Sam's edit.
     sync(&app, &member, vec![has("b.yaml", "2", Some("1"))], vec![]).await;
     let body = sync(&app, &owner, vec![], vec![gone("b.yaml", "1")]).await;
-    assert_eq!(paths(&body["pulled"]), ["b.yaml"]);
+    assert!(body["pulled"].as_array().unwrap().is_empty(), "{body}");
+    let c = &body["conflicts"][0];
+    assert_eq!(c["path"], "b.yaml");
+    assert_eq!(c["deleted"], false);
+    assert_eq!(c["server_hash"], h("2"));
+    assert_eq!(c["server_author"], MEMBER);
     assert_eq!(versions(&app).await, 3);
     // Ada edits a file Sam deleted: a conflict saying so.
     sync(&app, &member, vec![], vec![gone("b.yaml", "2")]).await;
