@@ -21,7 +21,7 @@ const FILE: &str = "received.json";
 pub struct LocalCopy {
     /// The share's token ([`ReceivedShare::link`]).
     pub share_id: String,
-    /// The share's server. Absent from copies recorded before 2.16, which
+    /// The share's server. Absent from copies recorded before 2.15.1, which
     /// match by token alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
@@ -44,7 +44,7 @@ impl LocalCopy {
         self.share_id == other.share_id
             && match (&self.server, &other.server) {
                 (Some(a), Some(b)) => ShareLink::server_key(a) == ShareLink::server_key(b),
-                // A record from before 2.16: same token, taken as the same.
+                // A record from before 2.15.1: same token, taken as the same.
                 _ => true,
             }
     }
@@ -182,7 +182,7 @@ mod tests {
 
     /// The same token on two servers is two shares: a copy recorded for
     /// one never stands in for the other's, and recording one keeps the
-    /// other. A copy from before 2.16 (no server) matches by token.
+    /// other. A copy from before 2.15.1 (no server) matches by token.
     #[test]
     fn copies_are_per_server_and_token() {
         let d = tempfile::tempdir().unwrap();
