@@ -1608,6 +1608,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "curl-runner-wasm"
+version = "2.14.0"
+dependencies = [
+ "curl-runner-core",
+ "getrandom 0.4.3",
+ "serde_json",
+ "uuid",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "curl-sys"
 version = "0.4.91+curl-8.22.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

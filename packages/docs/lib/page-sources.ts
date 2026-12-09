@@ -12,6 +12,18 @@ export const MARKETING_PAGES: { path: string; sources: string[] }[] = [
     path: '/alternatives',
     sources: ['app/(marketing)/alternatives/page.tsx', 'lib/alternatives.ts'],
   },
+  { path: '/tools', sources: ['app/(marketing)/tools/page.tsx'] },
+  {
+    path: '/tools/curl-to-yaml',
+    sources: ['app/(marketing)/tools/curl-to-yaml/page.tsx', 'components/tools/CurlToYamlTool.tsx'],
+  },
+  {
+    path: '/tools/postman-to-yaml',
+    sources: [
+      'app/(marketing)/tools/postman-to-yaml/page.tsx',
+      'components/tools/PostmanToYamlTool.tsx',
+    ],
+  },
   {
     path: '/use-cases/local-api-testing',
     sources: ['app/(marketing)/use-cases/local-api-testing/page.tsx', 'lib/use-cases.ts'],

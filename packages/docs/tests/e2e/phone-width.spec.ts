@@ -11,6 +11,8 @@ const PAGES = [
   '/alternatives/bruno',
   '/alternatives/curl',
   '/downloads',
+  '/tools/curl-to-yaml',
+  '/tools/postman-to-yaml',
   '/tools-database',
   '/changelog',
   '/blog',

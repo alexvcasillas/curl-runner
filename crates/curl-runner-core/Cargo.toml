@@ -9,9 +9,15 @@ description = "Engine behind the curl-runner CLI: YAML request suites, libcurl e
 keywords = ["http", "curl", "api-testing", "yaml"]
 categories = ["development-tools::testing", "web-programming::http-client"]
 
+[features]
+default = ["transport"]
+# HTTP execution through libcurl. Off for builds that only parse, lint and
+# convert (the docs site's WebAssembly converters).
+transport = ["dep:curl", "dep:curl-sys"]
+
 [dependencies]
-curl = { version = "0.4", default-features = false, features = ["static-curl", "http2", "rustls"] }
-curl-sys = { version = "0.4", default-features = false }
+curl = { version = "0.4", default-features = false, features = ["static-curl", "http2", "rustls"], optional = true }
+curl-sys = { version = "0.4", default-features = false, optional = true }
 curl-runner-cloud-proto.workspace = true
 form_urlencoded = "1"
 globset = "0.4.21"

@@ -181,14 +181,43 @@ fn append_env(
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(e),
     };
-    let present = parse_env_content(&existing);
+    let env = render_env(&existing, import, secret_note);
+    if !env.text.is_empty() {
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(path)?;
+        io::Write::write_all(&mut f, env.text.as_bytes())?;
+    }
+    Ok((env.kept, env.cleaned))
+}
+
+/// What an import appends to a `.env` file: [`render_env`]'s result.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EnvAppend {
+    /// The text to append; empty when every key is already there.
+    pub text: String,
+    /// Keys `existing` already had with a different value.
+    pub kept: Vec<String>,
+    /// Keys whose value lost characters that could break its line.
+    pub cleaned: Vec<String>,
+}
+
+/// The `.env` lines an import adds to `existing` (empty for a new file),
+/// without touching the file system. `secret_note` says where each secret's
+/// value is set, after `NAME is a secret: `.
+pub fn render_env(
+    existing: &str,
+    import: &Import,
+    secret_note: &dyn Fn(&ImportedVar) -> String,
+) -> EnvAppend {
+    let present = parse_env_content(existing);
     let placeholders: HashSet<&str> = existing
         .lines()
         .filter_map(|l| l.trim().strip_prefix('#')?.trim().strip_suffix('='))
         .collect();
 
-    let mut kept = Vec::new();
-    let mut cleaned = Vec::new();
+    let mut out = EnvAppend::default();
     let mut lines = Vec::new();
     for v in &import.variables {
         let notes = import
@@ -198,7 +227,7 @@ fn append_env(
             .flat_map(|(_, line)| comment(line));
         if let Some(value) = present.get(&v.name) {
             if !v.secret && *value != v.value {
-                kept.push(v.name.clone());
+                out.kept.push(v.name.clone());
             }
         } else if v.secret {
             if !placeholders.contains(v.name.as_str()) {
@@ -215,31 +244,26 @@ fn append_env(
             let mut value = env_value(&v.name, &v.value);
             if value.chars().any(|c| c.is_control() || is_line_break(c)) {
                 value = env_value(&v.name, &one_line(&v.value));
-                cleaned.push(v.name.clone());
+                out.cleaned.push(v.name.clone());
             }
             lines.push(format!("{}={value}", v.name));
         }
     }
     if lines.is_empty() {
-        return Ok((kept, cleaned));
+        return out;
     }
 
     let name = import.name.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut text = String::new();
     if !existing.is_empty() && !existing.ends_with('\n') {
-        text.push('\n');
+        out.text.push('\n');
     }
-    text.push_str(&format!("# Imported from {}: {name}\n", import.source));
+    out.text
+        .push_str(&format!("# Imported from {}: {name}\n", import.source));
     for l in lines {
-        text.push_str(&l);
-        text.push('\n');
+        out.text.push_str(&l);
+        out.text.push('\n');
     }
-    let mut f = std::fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(path)?;
-    io::Write::write_all(&mut f, text.as_bytes())?;
-    Ok((kept, cleaned))
+    out
 }
 
 /// `text` as `.env` comment lines: one `# ` line per line of text, so

@@ -1,10 +1,12 @@
 pub mod cloud;
+#[cfg(feature = "transport")]
 pub mod condition;
 pub mod config;
 pub mod convert;
 pub mod diff;
 pub mod discover;
 pub mod env;
+#[cfg(feature = "transport")]
 pub mod executor;
 pub mod interpolate;
 pub(crate) mod jsfile;
@@ -12,11 +14,15 @@ pub mod jsval;
 pub mod lint;
 pub mod model;
 pub mod parser;
+#[cfg(feature = "transport")]
 pub mod postprocess;
 pub mod security;
 pub mod snapshot;
+#[cfg(feature = "transport")]
 pub mod store;
+#[cfg(feature = "transport")]
 pub mod transport;
+#[cfg(feature = "transport")]
 pub mod validate;
 mod yaml_load;
 pub mod yaml_text;

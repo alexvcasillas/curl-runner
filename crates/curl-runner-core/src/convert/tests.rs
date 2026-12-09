@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(feature = "transport")]
 use crate::convert::jsutil::JsMap;
 
 fn conv(cmd: &str) -> ConvertResult {
@@ -152,6 +153,7 @@ fn malformed_percent_escape_fails_like_ts() {
 
 const JSON_CT: &str = "-H 'Content-Type: application/json'";
 
+#[cfg(feature = "transport")]
 /// The body bytes the runner would send for the YAML that `convert` produced.
 fn sent_body(cmd: &str, options: &ConvertOptions) -> Option<String> {
     let yaml = convert_curl_to_yaml(cmd, options).unwrap().output;
@@ -159,6 +161,7 @@ fn sent_body(cmd: &str, options: &ConvertOptions) -> Option<String> {
     crate::transport::easy::body_payload(&parsed.requests[0])
 }
 
+#[cfg(feature = "transport")]
 fn as_json(s: &str) -> serde_json::Value {
     serde_json::from_str(s).unwrap_or_else(|e| panic!("{s:?}: {e}"))
 }
@@ -193,6 +196,7 @@ fn json_arrays_and_nested_objects_convert_directly() {
     assert!(!r.output.contains("json:"), "{}", r.output);
 }
 
+#[cfg(feature = "transport")]
 #[test]
 fn json_bodies_round_trip_to_the_same_bytes() {
     let bodies = [
@@ -222,6 +226,7 @@ fn json_bodies_round_trip_to_the_same_bytes() {
     }
 }
 
+#[cfg(feature = "transport")]
 #[test]
 fn non_json_data_stays_a_string_body() {
     for d in ["hello world", "a=1&b=2", "{not json", "key: value"] {
@@ -235,6 +240,7 @@ fn non_json_data_stays_a_string_body() {
     }
 }
 
+#[cfg(feature = "transport")]
 #[test]
 fn json_scalars_keep_their_text() {
     for d in ["0", "null", "false", "true", "42", "\"s\""] {
@@ -274,6 +280,7 @@ fn yaml_body_converts_back_to_curl_d_with_the_json() {
     );
 }
 
+#[cfg(feature = "transport")]
 fn sent_headers(cmd: &str) -> Vec<String> {
     let yaml = convert_curl_to_yaml(cmd, &ConvertOptions::default())
         .unwrap()
@@ -282,6 +289,7 @@ fn sent_headers(cmd: &str) -> Vec<String> {
     crate::transport::easy::header_lines(&parsed.requests[0])
 }
 
+#[cfg(feature = "transport")]
 #[test]
 fn string_data_keeps_the_content_type_curl_would_send() {
     let form = "Content-Type: application/x-www-form-urlencoded";
@@ -324,6 +332,7 @@ fn reparse(ir: &CurlRunnerIr, s: &str) -> crate::model::RequestConfig {
     parsed.requests.into_iter().next().unwrap()
 }
 
+#[cfg(feature = "transport")]
 #[test]
 fn every_emitted_scalar_reads_back_identically() {
     for s in TRICKY {

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/curl-runner-core", "crates/curl-runner", "crates/curl-runner-studio", "crates/testkit", "crates/curl-runner-server", "crates/curl-runner-cloud-proto", "crates/curl-runner-cloud-client"]
+members = ["crates/curl-runner-core", "crates/curl-runner", "crates/curl-runner-studio", "crates/testkit", "crates/curl-runner-server", "crates/curl-runner-cloud-proto", "crates/curl-runner-cloud-client", "crates/curl-runner-wasm"]
 
 [workspace.package]
 # Synced from packages/cli/package.json by scripts/sync-cargo-version.sh.
@@ -14,3 +14,12 @@ homepage = "https://www.curl-runner.com"
 curl-runner-core = { path = "crates/curl-runner-core", version = "=2.14.0" }
 curl-runner-cloud-proto = { path = "crates/curl-runner-cloud-proto", version = "=2.14.0" }
 curl-runner-cloud-client = { path = "crates/curl-runner-cloud-client", version = "=2.14.0" }
+
+# The docs site's WebAssembly converters (scripts/build-converters.sh): small
+# over fast, since it's downloaded. Release builds of the CLI don't use it.
+[profile.wasm]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"

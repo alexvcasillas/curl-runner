@@ -20,6 +20,7 @@ const COLUMNS: { title: string; links: { label: string; href: string }[] }[] = [
       { label: 'Local API testing', href: '/use-cases/local-api-testing' },
       { label: 'API testing in CI', href: '/use-cases/ci-api-testing' },
       { label: 'Alternatives', href: '/alternatives' },
+      { label: 'Free converters', href: '/tools' },
       { label: 'Tools database', href: '/tools-database' },
     ],
   },
