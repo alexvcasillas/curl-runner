@@ -6,9 +6,11 @@ import { useEffect, useState } from 'react';
 interface CopyButtonProps {
   text: string;
   label: string;
+  /** Analytics event sent on click, with its properties (see `clickEvent`). */
+  event?: { name: string; data?: Record<string, string> };
 }
 
-export function CopyButton({ text, label }: CopyButtonProps) {
+export function CopyButton({ text, label, event }: CopyButtonProps) {
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -33,6 +35,10 @@ export function CopyButton({ text, label }: CopyButtonProps) {
       type="button"
       aria-label={label}
       onClick={copy}
+      data-event={event?.name}
+      {...Object.fromEntries(
+        Object.entries(event?.data ?? {}).map(([k, v]) => [`data-event-${k}`, v]),
+      )}
       className="inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-secondary transition-colors hover:text-fg focus-visible:outline-2 focus-visible:outline-brand"
     >
       {copied ? (

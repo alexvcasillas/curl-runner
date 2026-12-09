@@ -13,5 +13,5 @@ export const PROCESSORS: { name: string; purpose: string }[] = [
   { name: 'GitHub', purpose: 'Sign-in with GitHub, if you use it' },
   { name: 'Google', purpose: 'Sign-in with Google, if you use it' },
   { name: 'Vercel', purpose: 'Hosts this website and its cookieless page statistics' },
-  { name: 'Pulsora', purpose: 'Cookieless page statistics for this website' },
+  { name: 'Supapulse', purpose: 'Cookieless page statistics for this website' },
 ];

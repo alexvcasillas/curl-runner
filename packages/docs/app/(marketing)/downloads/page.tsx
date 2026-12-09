@@ -101,6 +101,9 @@ export default async function DownloadsPage() {
                 <a
                   href={release.studio.url}
                   aria-label={`Download curl-runner studio (${release.studio.fileName})`}
+                  data-event="download"
+                  data-event-product="studio"
+                  data-event-platform="darwin"
                   className="relative inline-flex h-9 items-center gap-2 rounded-lg border border-line px-3.5 text-sm transition-colors before:absolute before:inset-x-0 before:-inset-y-1 before:content-[''] hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
                 >
                   <Download aria-hidden="true" className="size-3.5" />
@@ -158,6 +161,10 @@ export default async function DownloadsPage() {
                       <a
                         href={b.downloadUrl}
                         aria-label={`Download ${label} (${b.fileName})`}
+                        data-event="download"
+                        data-event-product="cli"
+                        data-event-platform={b.os}
+                        data-event-arch={b.arch}
                         className="relative inline-flex h-9 items-center gap-2 rounded-lg border border-line px-3.5 text-sm transition-colors before:absolute before:inset-x-0 before:-inset-y-1 before:content-[''] hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
                       >
                         <Download aria-hidden="true" className="size-3.5" />
