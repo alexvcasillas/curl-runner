@@ -1,5 +1,16 @@
 # @curl-runner/cli
 
+## 2.15.0
+
+### Minor Changes
+
+- [#255](https://github.com/alexvcasillas/curl-runner/pull/255) [`e1bb9bd`](https://github.com/alexvcasillas/curl-runner/commit/e1bb9bd6c26b1c40de149daf0881ca9f87e83f5f) Thanks [@alexvcasillas](https://github.com/alexvcasillas)! - **The converters run without libcurl**
+  
+  `curl-runner-core` can now build without libcurl. The free converters at [curl-runner.com/tools](https://www.curl-runner.com/tools) use this to run the same code as `curl-runner convert`, compiled to WebAssembly.
+  
+  - **New:** `curl-runner-core` has a `transport` feature, on by default. With `default-features = false` you get the parser and converters without libcurl, and the crate builds for `wasm32-unknown-unknown`.
+  - **New:** `render_env` returns the `.env` text a Postman import appends, without touching the filesystem.
+
 ## 2.14.0
 
 ### Minor Changes
