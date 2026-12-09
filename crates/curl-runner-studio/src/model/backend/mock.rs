@@ -1375,7 +1375,7 @@ impl Backend for MockBackend {
             gate.await;
             self.call(true, move |s| {
                 online(s)?;
-                s.received.retain(|r| r.link.token != share.link.token);
+                s.received.retain(|r| !r.link.same_share(&share.link));
                 s.received.push(share);
                 Ok(())
             })
@@ -1389,7 +1389,7 @@ impl Backend for MockBackend {
             match s
                 .received
                 .iter_mut()
-                .find(|r| r.link.token == share.link.token)
+                .find(|r| r.link.same_share(&share.link))
             {
                 Some(r) => *r = share,
                 None => s.received.push(share),

@@ -1194,6 +1194,7 @@ mod tests {
         let copy = tempfile::tempdir().unwrap();
         let local = LocalCopy {
             share_id: share.link.token.clone(),
+            server: Some(share.link.server.clone()),
             root: copy.path().to_path_buf(),
             collection_id: "c".into(),
         };

@@ -628,15 +628,30 @@ impl Backend for HttpBackend {
     fn remove_person(&self, _: &CollectionKey, _: &str) -> BoxFut<'_, ()> {
         unavailable()
     }
-    /// The card first (a restricted link without a session stops there,
-    /// before any file is sent), then the snapshot for its inputs.
+    /// The card (a restricted link without a session stops there, before
+    /// any file is sent). It carries the inputs and top folders; only an
+    /// older server's card needs the snapshot for them.
     fn resolve_link(&self, link: &ShareLink) -> BoxFut<'_, SharedCollection> {
         let link = link.clone();
         Box::pin(async move {
             let info = self.authed(&link.server, |c| c.shared_info(&link.token))?;
-            let snap = snapshot_of(self.authed(&link.server, |c| c.snapshot(&link.token))?);
+            let (summary, variables) = match (info.folders, info.inputs) {
+                (Some(folders), Some(inputs)) => (
+                    folders
+                        .iter()
+                        .take(3)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    inputs.into_iter().map(variable_of).collect(),
+                ),
+                _ => {
+                    let snap = snapshot_of(self.authed(&link.server, |c| c.snapshot(&link.token))?);
+                    (folders_line(&snap.files), snap.variables)
+                }
+            };
             Ok(SharedCollection {
-                summary: folders_line(&snap.files),
+                summary,
                 owner_org: info.team,
                 team_slug: info.team_slug,
                 name: info.name,
@@ -644,7 +659,7 @@ impl Backend for HttpBackend {
                 request_count: usize::try_from(info.request_count).unwrap_or(usize::MAX),
                 version: info.version,
                 access: info.access,
-                variables: snap.variables,
+                variables,
                 link,
             })
         })
@@ -672,18 +687,18 @@ impl Backend for HttpBackend {
 
     fn add_received(&self, share: ReceivedShare) -> BoxFut<'_, ()> {
         ready(self.edit_received(|all| {
-            all.retain(|r| r.link.token != share.link.token);
+            all.retain(|r| !r.link.same_share(&share.link));
             all.push(share);
         }))
     }
 
     fn update_received(&self, share: ReceivedShare) -> BoxFut<'_, ()> {
-        ready(self.edit_received(|all| {
-            match all.iter_mut().find(|r| r.link.token == share.link.token) {
+        ready(self.edit_received(
+            |all| match all.iter_mut().find(|r| r.link.same_share(&share.link)) {
                 Some(r) => *r = share,
                 None => all.push(share),
-            }
-        }))
+            },
+        ))
     }
     fn dev(&self) -> Option<&dyn DevControls> {
         None
@@ -695,13 +710,7 @@ mod live;
 #[cfg(test)]
 mod tests;
 
-/// `rates/get.yaml` on every OS: the server's form of a path.
-fn wire_path(rel: &std::path::Path) -> String {
-    rel.components()
-        .map(|c| c.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/")
-}
+use super::wire_path;
 
 /// The request for `local` and `deleted`, and each local text by wire path
 /// (the conflicts' "mine"). Texts go only for files changed since their

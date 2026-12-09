@@ -174,7 +174,7 @@ impl Workspace {
         if self.shared_by().is_none() {
             return;
         }
-        let Some(token) = self.received.as_ref().map(|r| r.share.link.token.clone()) else {
+        let Some(token) = self.received.as_ref().map(|r| r.share.link.key()) else {
             // A copy with no share record (removed on the server, or a
             // folder under shared/ added by hand) has nowhere to ask.
             let text = "Couldn't check for updates: this copy has no share to ask.".to_string();
@@ -213,7 +213,7 @@ impl Workspace {
         let tokens: Vec<String> = self
             .received_all
             .iter()
-            .map(|r| r.share.link.token.clone())
+            .map(|r| r.share.link.key())
             .collect();
         for token in tokens {
             self.check_received(&token, false, window, cx);
@@ -225,12 +225,12 @@ impl Workspace {
     pub(super) fn checking_open(&self) -> bool {
         self.received
             .as_ref()
-            .is_some_and(|r| self.update_checks.contains_key(&r.share.link.token))
+            .is_some_and(|r| self.update_checks.contains_key(&r.share.link.key()))
     }
 
     /// The open copy, checked quietly as it opens.
     pub(super) fn check_open_received(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(token) = self.received.as_ref().map(|r| r.share.link.token.clone()) {
+        if let Some(token) = self.received.as_ref().map(|r| r.share.link.key()) {
             self.check_received(&token, false, window, cx);
         }
     }
@@ -252,7 +252,7 @@ impl Workspace {
         let Some(copy) = self
             .received_all
             .iter()
-            .find(|r| r.share.link.token == token)
+            .find(|r| r.share.link.key() == token)
             .cloned()
         else {
             return;
@@ -427,7 +427,7 @@ impl Workspace {
             .received_all
             .iter()
             .chain(self.received.as_ref())
-            .find(|r| r.share.link.token == token)
+            .find(|r| r.share.link.key() == token)
         else {
             return 0;
         };
@@ -479,7 +479,7 @@ impl Workspace {
             .received_all
             .iter()
             .chain(self.received.as_ref())
-            .find(|r| r.share.link.token == token)
+            .find(|r| r.share.link.key() == token)
         else {
             return;
         };
@@ -509,7 +509,7 @@ impl Workspace {
         let Some(copy) = self
             .received
             .clone()
-            .filter(|r| r.share.link.token == token)
+            .filter(|r| r.share.link.key() == token)
         else {
             return;
         };
@@ -560,7 +560,7 @@ impl Workspace {
         let open = self
             .received
             .as_ref()
-            .is_some_and(|r| r.share.link.token == token && r.root == copy.root);
+            .is_some_and(|r| r.share.link.key() == token && r.root == copy.root);
         let plan = match swapped {
             Ok(plan) => plan,
             Err((e, touched)) => {
@@ -592,7 +592,7 @@ impl Workspace {
         };
         // The copy holds it now, whatever the record's write does.
         for r in self.received_all.iter_mut().chain(self.received.as_mut()) {
-            if r.share.link.token == token {
+            if r.share.link.key() == token {
                 r.share = share.clone();
             }
         }
@@ -875,7 +875,7 @@ impl Workspace {
         let Some(root) = self
             .received
             .as_ref()
-            .filter(|r| r.share.link.token == token)
+            .filter(|r| r.share.link.key() == token)
             .map(|r| r.root.clone())
         else {
             return;
@@ -1989,9 +1989,7 @@ mod gpui_tests {
 
     /// The share token of the open copy.
     fn token_of(cx: &mut TestAppContext, s: &Studio) -> String {
-        s.ws.read_with(cx, |ws, _| {
-            ws.received.as_ref().unwrap().share.link.token.clone()
-        })
+        s.ws.read_with(cx, |ws, _| ws.received.as_ref().unwrap().share.link.key())
     }
 
     /// The customer's edits: `rates/get-rates.yaml` changed, `mine.yaml`
