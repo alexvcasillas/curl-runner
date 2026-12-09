@@ -32,10 +32,12 @@ const sections: LegalSection[] = [
     title: 'This website',
     body: (
       <p className="m-0">
-        curl-runner.com counts page views with Pulsora and Vercel Web Analytics. Neither sets
+        curl-runner.com counts page views with Supapulse and Vercel Web Analytics. Neither sets
         cookies or stores anything in your browser. They record the page, the referrer, the browser,
-        the device type and the country. Your IP address is used to work out the country and isn’t
-        kept with the page views.
+        the device type and the country. Supapulse also records how far you scroll, how long the
+        page stays open, and clicks on download buttons, install-command copy buttons and links to
+        other sites. Your IP address is used to work out the country and isn’t kept with the page
+        views.
       </p>
     ),
   },

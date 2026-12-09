@@ -50,7 +50,7 @@ describe('privacy page', () => {
         'GitHub',
         'Google',
         'Vercel',
-        'Pulsora',
+        'Supapulse',
       ]),
     );
   });
