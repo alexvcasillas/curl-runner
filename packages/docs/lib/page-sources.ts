@@ -12,6 +12,14 @@ export const MARKETING_PAGES: { path: string; sources: string[] }[] = [
     path: '/alternatives',
     sources: ['app/(marketing)/alternatives/page.tsx', 'lib/alternatives.ts'],
   },
+  ...['postman', 'insomnia', 'bruno', 'curl'].map((slug) => ({
+    path: `/alternatives/${slug}`,
+    sources: [
+      'app/(marketing)/alternatives/[tool]/page.tsx',
+      'lib/alternative-pages.ts',
+      'lib/alternatives.ts',
+    ],
+  })),
   { path: '/collections', sources: ['app/(marketing)/collections/page.tsx', 'lib/gallery.ts'] },
   { path: '/downloads', sources: ['app/(marketing)/downloads/page.tsx', CLI_CHANGELOG] },
   { path: '/tools-database', sources: ['app/(marketing)/tools-database/page.tsx', CLI_CHANGELOG] },
