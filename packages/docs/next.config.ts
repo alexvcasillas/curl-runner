@@ -20,9 +20,13 @@ const nextConfig: NextConfig = {
       },
     ],
   },
-  // Crawlers guess /sitemap.html. There's no such page, so send them to the real sitemap.
   async redirects() {
-    return [{ source: '/sitemap.html', destination: '/sitemap.xml', permanent: true }];
+    return [
+      // Crawlers guess /sitemap.html. There's no such page, so send them to the real sitemap.
+      { source: '/sitemap.html', destination: '/sitemap.xml', permanent: true },
+      // A link elsewhere truncated to /inst (from install.sh); it means the install page.
+      { source: '/inst', destination: '/downloads', permanent: true },
+    ];
   },
   // Every docs page as Markdown: /docs.md and /docs/<page>.md, rendered by app/llms.mdx.
   // /docs/index.md is the same page as /docs.md.

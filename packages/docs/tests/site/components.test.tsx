@@ -18,10 +18,7 @@ describe('SiteHeader', () => {
   it('links the main nav and marks the active section', () => {
     render(<SiteHeader active="downloads" />);
     expect(screen.getByRole('link', { name: 'Docs' })).toHaveAttribute('href', '/docs');
-    expect(screen.getByRole('link', { name: 'Features' })).toHaveAttribute(
-      'href',
-      '/features/parallel-execution',
-    );
+    expect(screen.getByRole('link', { name: 'Features' })).toHaveAttribute('href', '/features');
     expect(screen.getByRole('link', { name: 'Downloads' })).toHaveAttribute('aria-current', 'page');
     expect(screen.getByRole('link', { name: 'Changelog' })).not.toHaveAttribute('aria-current');
     expect(screen.getByRole('link', { name: 'GitHub' })).toHaveAttribute(

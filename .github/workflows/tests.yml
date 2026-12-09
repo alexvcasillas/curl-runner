@@ -5,10 +5,6 @@ on:
     branches: [main]
   push:
     branches: [main]
-  workflow_run:
-    workflows: ["Vercel Production Deployment"]
-    types:
-      - completed
   workflow_dispatch:
     inputs:
       ref:
@@ -24,13 +20,50 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # What this change needs (scripts/ci-changes.sh). Pull requests run only the
+  # jobs their files touch; pushes to main and manual runs run everything.
+  changes:
+    name: Changes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      rust: ${{ steps.areas.outputs.rust }}
+      rust-os: ${{ steps.areas.outputs.rust-os }}
+      stub-os: ${{ steps.areas.outputs.stub-os }}
+    steps:
+      - name: Checkout script
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          sparse-checkout: scripts/ci-changes.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Detect changed areas
+        id: areas
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          if [ -n "$PR" ]; then
+            gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename' \
+              | sh scripts/ci-changes.sh | tee -a "$GITHUB_OUTPUT"
+          else
+            sh scripts/ci-changes.sh --all | tee -a "$GITHUB_OUTPUT"
+          fi
+
+  # macOS and Windows run only when Rust changed. A docs-only change runs the
+  # ubuntu job, which builds the CLI to validate the docs examples.
   rust:
     name: Rust (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.rust-os != '[]'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON(needs.changes.outputs.rust-os) }}
     steps:
       - name: Checkout Repo
         uses: actions/checkout@v7
@@ -45,24 +78,30 @@ jobs:
 
       - name: Cache
         uses: Swatinem/rust-cache@v2
+        with:
+          # PR caches can't be shared across PRs and evicted main's; only main saves.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Format
+        if: needs.changes.outputs.rust == 'true'
         run: cargo fmt --all --check
 
       - name: Clippy
+        if: needs.changes.outputs.rust == 'true'
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Test
+        if: needs.changes.outputs.rust == 'true'
         run: cargo test --workspace --no-fail-fast
 
       # The studio without its server-backed UI (on by default and in
       # releases): the local-only build must keep working.
       - name: Clippy (studio, local only)
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && needs.changes.outputs.rust == 'true'
         run: cargo clippy -p curl-runner-studio --all-targets --no-default-features -- -D warnings
 
       - name: Test (studio, local only)
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && needs.changes.outputs.rust == 'true'
         run: cargo test -p curl-runner-studio --no-default-features
 
       # The website's feature examples must pass `curl-runner validate --strict`.
@@ -94,8 +133,22 @@ jobs:
         if: runner.os == 'Linux'
         run: CURL_RUNNER_BIN=$PWD/target/debug/curl-runner pnpm --filter @curl-runner/docs test examples
 
+  # Reports the required "Rust (<os>)" checks for OSes this change doesn't need.
+  rust-skipped:
+    name: Rust (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.stub-os != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        os: ${{ fromJSON(needs.changes.outputs.stub-os) }}
+    steps:
+      - run: echo "No Rust changes; ${{ matrix.os }} build and tests skipped."
+
   rust-musl:
     name: Rust musl build
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repo
