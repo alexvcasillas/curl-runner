@@ -37,11 +37,12 @@ export async function generateMetadata({ params }: FeaturePageProps): Promise<Me
   }
   const title = `${feature.seoTitle ?? feature.title} — curl-runner`;
   const url = `${BASE_URL}/features/${feature.slug}`;
+  const description = feature.metaDescription ?? feature.description;
   return {
     title: { absolute: title },
-    description: feature.description,
+    description,
     keywords: ['curl-runner', feature.title, ...feature.keywords],
-    openGraph: { title, description: feature.description, url, type: 'website' },
+    openGraph: { title, description, url, type: 'website' },
     twitter: { card: 'summary_large_image', title, description: feature.headline },
     alternates: { canonical: url },
   };

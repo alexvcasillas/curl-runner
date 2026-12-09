@@ -148,7 +148,7 @@ describe('studio feature page', () => {
   it('has its own title, description and canonical URL', async () => {
     const meta = await generateMetadata({ params: Promise.resolve({ slug: 'studio' }) });
     expect(meta.title).toEqual({
-      absolute: 'curl-runner studio: a macOS app for YAML API tests (preview) — curl-runner',
+      absolute: 'curl-runner studio: a macOS app for API tests — curl-runner',
     });
     expect(meta.alternates?.canonical).toBe(`${SITE_URL}/features/studio`);
     expect(meta.openGraph).toMatchObject({ url: `${SITE_URL}/features/studio` });
