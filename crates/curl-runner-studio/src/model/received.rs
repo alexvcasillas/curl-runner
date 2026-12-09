@@ -92,20 +92,20 @@ pub fn join(records: Vec<ReceivedShare>, local: &[LocalCopy]) -> Vec<ReceivedCop
 pub fn local_changes(root: &Path, share: &ReceivedShare) -> Vec<PathBuf> {
     use std::collections::BTreeSet;
     let scan = crate::model::backend::scan_sync_files(root);
-    // Unreadable or too big to hash: there, and changed to be safe.
-    let unhashed = scan.unreadable.iter().chain(&scan.too_big);
+    // Unreadable, too big or refused: there, and changed to be safe.
+    let unhashed: Vec<&PathBuf> = scan.unreadable.iter().chain(scan.kept_local()).collect();
     let present: BTreeSet<&Path> = scan
         .files
         .iter()
         .map(|f| f.rel.as_path())
-        .chain(unhashed.clone().map(PathBuf::as_path))
+        .chain(unhashed.iter().map(|p| p.as_path()))
         .collect();
     let mut changed: BTreeSet<PathBuf> = scan
         .files
         .iter()
         .filter(|f| share.files.get(&f.rel).is_none_or(|h| !f.matches(h)))
         .map(|f| f.rel.clone())
-        .chain(unhashed.cloned())
+        .chain(unhashed.iter().map(|p| (*p).clone()))
         .collect();
     changed.extend(
         share
