@@ -347,6 +347,20 @@ pub fn run() {
         let store = dev_env("CURL_RUNNER_STUDIO_STATE")
             .map(state::StateStore::at)
             .unwrap_or_else(state::StateStore::app_support);
+        // Before reopening a folder: a received copy caught mid-update by a
+        // crash is put back first (a few directory reads).
+        if let Some(base) = store.base() {
+            let r = crate::model::shared_copy::recover_leftovers(base);
+            for root in &r.restored {
+                log::info!("put back {} after an unfinished update", root.display());
+            }
+            for (path, e) in &r.failed {
+                log::warn!(
+                    "couldn't clear {} after an unfinished update: {e}",
+                    path.display()
+                );
+            }
+        }
         let reopen = store
             .base()
             .is_none_or(|b| Settings::load(b).general.reopen_last_collection);

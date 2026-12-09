@@ -314,6 +314,17 @@ impl Workspace {
         cx.notify();
     }
 
+    /// An offer of `version` for the copy of `token` is out of date: the
+    /// copy is being updated, or already holds that version.
+    fn stale_offer(&self, token: &str, version: u32) -> bool {
+        self.updating.as_deref() == Some(token)
+            || self
+                .received_all
+                .iter()
+                .chain(self.received.as_ref())
+                .any(|r| r.share.link.key() == token && r.share.version >= version)
+    }
+
     fn update_checked(
         &mut self,
         token: &str,
@@ -333,6 +344,10 @@ impl Workspace {
                 }
             }
             Ok(Checked::Offered) => self.recount_in_background(token.to_string(), cx),
+            // Asked before an update was applied: that version, or a newer
+            // one, may be here already, and the plan was made against the
+            // folder before it. The next check asks again.
+            Ok(Checked::Newer(offer)) if self.stale_offer(token, offer.version) => {}
             Ok(Checked::Newer(offer)) => {
                 self.update_offers.insert(token.to_string(), offer);
             }
@@ -785,35 +800,42 @@ impl Workspace {
     }
 
     /// Copies the open received copy's YAML into `dest` (no `.env`, no
-    /// Keychain value; secret names and descriptions come along), then
-    /// opens `dest` as an ordinary, editable collection.
+    /// Keychain value; secret names and descriptions come along) in the
+    /// background, then opens `dest` as an ordinary, editable collection.
     pub(super) fn duplicate_to(
         &mut self,
         dest: &Path,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Err(e) = self.duplicate_files(dest, cx) {
-            return notify_error(e, window, cx);
-        }
+        let job = match self.duplicate_job(dest, cx) {
+            Ok(job) => job,
+            Err(e) => return notify_error(e, window, cx),
+        };
+        // A large collection is many file copies: off the UI thread.
+        let copied = cx.background_spawn(async move { job() });
         let dest: PathBuf = dest.to_path_buf();
-        if self.open_collection(&dest, window, cx) {
-            self.remember_folder(&dest);
-            #[cfg(test)]
-            self.toasts.push(DUPLICATED.into());
-            crate::ui::workspace::push_toast(window, Notification::success(DUPLICATED), cx);
-        }
+        cx.spawn_in(window, async move |this, cx| {
+            let copied = copied.await;
+            this.update_in(cx, |this, window, cx| {
+                if let Err(e) = copied {
+                    return notify_error(e, window, cx);
+                }
+                if this.open_collection(&dest, window, cx) {
+                    this.remember_folder(&dest);
+                    #[cfg(test)]
+                    this.toasts.push(DUPLICATED.into());
+                    crate::ui::workspace::push_toast(window, Notification::success(DUPLICATED), cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
-    /// The open received copy's YAML and notes into `dest` ([`duplicate`]).
-    fn duplicate_files(&self, dest: &Path, cx: &App) -> Result<usize, String> {
-        self.duplicate_job(dest, cx)?()
-    }
-
-    /// [`duplicate_files`] as a job to run anywhere (the background): what
-    /// it needs is taken now.
-    ///
-    /// [`duplicate_files`]: Workspace::duplicate_files
+    /// The open received copy's YAML and notes into `dest` ([`duplicate`]),
+    /// as a job to run anywhere (the background): what it needs is taken
+    /// now.
     fn duplicate_job(
         &self,
         dest: &Path,
@@ -2160,6 +2182,106 @@ mod gpui_tests {
             .filter(|t| t.starts_with("Updated to version"))
             .count();
         assert_eq!(updated, 1, "one update");
+    }
+
+    /// A save while the copy's folder is being swapped would land in the
+    /// folder moving aside: it's refused, the tab stays unsaved, and a save
+    /// after the update keeps the edit.
+    #[gpui_kit::test]
+    fn a_save_during_the_update_waits(cx: &mut TestAppContext) {
+        let s = received(cx, false, None);
+        open_file(cx, &s, RATES);
+        publish(
+            &s,
+            14,
+            chrono::Duration::hours(2),
+            three_changed(),
+            fixtures::shipping_variables(),
+        );
+        check(cx, &s, false);
+        click_only(cx, &s, "update-banner-update");
+        assert_eq!(
+            label(cx, &s, "update-banner-update").as_deref(),
+            Some("Updating…")
+        );
+        // An edit in the open tab (the banner has focus after the click).
+        let typed = s.ws.update(cx, |ws, _| {
+            let doc = &mut ws.state.open[0];
+            let text = format!("# mine\n{}", doc.text);
+            doc.set_text(text.clone());
+            text
+        });
+        let before = s.read(RATES);
+        let saved = cx
+            .update_window(s.window, |_, window, cx| {
+                s.ws.update(cx, |ws, cx| ws.save(0, window, cx))
+            })
+            .unwrap();
+        assert!(!saved);
+        assert_eq!(s.read(RATES), before, "nothing written mid-swap");
+        assert!(s.ws.read_with(cx, |ws, _| ws.state.open[0].is_dirty()));
+        assert!(
+            toasts(cx, &s)
+                .iter()
+                .any(|t| t.starts_with("Can't save while the update is applied")),
+            "{:?}",
+            toasts(cx, &s)
+        );
+        cx.run_until_parked();
+        assert_eq!(s.spy.received().into_iter().next().unwrap().version, 14);
+        // Updated: saving now works, into the new folder.
+        let saved = cx
+            .update_window(s.window, |_, window, cx| {
+                s.ws.update(cx, |ws, cx| ws.save(0, window, cx))
+            })
+            .unwrap();
+        assert!(saved);
+        assert_eq!(s.read(RATES), typed);
+    }
+
+    /// A check that went out before an update was applied answers after
+    /// it: its offer of the version now held is dropped, not shown again.
+    #[gpui_kit::test]
+    fn a_check_answered_after_the_update_offers_nothing(cx: &mut TestAppContext) {
+        use super::super::update_banner::UpdateOffer;
+        use super::Checked;
+        let s = received(cx, false, None);
+        open_file(cx, &s, RATES);
+        publish(
+            &s,
+            14,
+            chrono::Duration::hours(2),
+            three_changed(),
+            fixtures::shipping_variables(),
+        );
+        check(cx, &s, false);
+        click(cx, s.window, "update-banner-update");
+        cx.run_until_parked();
+        assert!(label(cx, &s, "update-banner").is_none());
+        let token = token_of(cx, &s);
+        let late = |version| {
+            Ok(Checked::Newer(UpdateOffer::new(
+                version,
+                chrono::Utc::now(),
+                Default::default(),
+                Vec::new(),
+            )))
+        };
+        cx.update_window(s.window, |_, window, cx| {
+            s.ws.update(cx, |ws, cx| {
+                ws.update_checked(&token, "Acme", late(14), false, window, cx)
+            })
+        })
+        .unwrap();
+        assert!(label(cx, &s, "update-banner").is_none(), "no re-offer");
+        // A genuinely newer one still shows.
+        cx.update_window(s.window, |_, window, cx| {
+            s.ws.update(cx, |ws, cx| {
+                ws.update_checked(&token, "Acme", late(15), false, window, cx)
+            })
+        })
+        .unwrap();
+        assert!(s.ws.read_with(cx, |ws, _| ws.update_offers.contains_key(&token)));
     }
 
     #[gpui_kit::test]
