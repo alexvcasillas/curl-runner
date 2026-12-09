@@ -382,6 +382,7 @@ mod tests {
         for root in [copy.path(), other.path()] {
             let local = LocalCopy {
                 share_id: format!("acme/{}", root.display()),
+                server: None,
                 root: root.to_path_buf(),
                 collection_id: "c".into(),
             };
