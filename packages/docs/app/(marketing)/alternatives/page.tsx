@@ -8,10 +8,10 @@ import { COMPARISON_CARDS, COMPARISON_CHECKED, COMPARISON_ROWS } from '@/lib/alt
 import { pageMetadata } from '@/lib/site';
 
 const DESCRIPTION =
-  'How curl-runner, a CLI with a macOS app in preview, compares with Postman, Insomnia, curl and HTTPie, including when each is the better choice.';
+  'Postman, Insomnia, curl, HTTPie and curl-runner side by side: interface, assertions, CI, imports, and when each one is the better choice.';
 
 export const metadata: Metadata = pageMetadata({
-  title: 'Alternatives: Postman, Insomnia, curl, HTTPie',
+  title: 'Postman, Insomnia, curl and HTTPie compared',
   description: DESCRIPTION,
   path: '/alternatives',
 });

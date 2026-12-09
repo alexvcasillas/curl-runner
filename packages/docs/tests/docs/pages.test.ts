@@ -271,14 +271,17 @@ describe('markdown rewrites', () => {
 });
 
 describe('redirects', () => {
-  // Crawlers guess /sitemap.html; send them to the real sitemap instead of a 404.
-  it('sends /sitemap.html to /sitemap.xml permanently', async () => {
+  // Crawlers guess sitemap names; Supapulse counted ~150 404 sessions a month from them.
+  it.each([
+    '/sitemap.html',
+    '/sitemap.txt',
+    '/sitemap_index.xml',
+    '/sitemap-index.xml',
+    '/news-sitemap.xml',
+    '/news_sitemap.xml',
+  ])('sends %s to /sitemap.xml permanently', async (source) => {
     const redirects = (await nextConfig.redirects?.()) ?? [];
-    expect(redirects).toContainEqual({
-      source: '/sitemap.html',
-      destination: '/sitemap.xml',
-      permanent: true,
-    });
+    expect(redirects).toContainEqual({ source, destination: '/sitemap.xml', permanent: true });
   });
 
   // An external link truncated to /inst 404'd in the Supapulse audit; it meant the install page.

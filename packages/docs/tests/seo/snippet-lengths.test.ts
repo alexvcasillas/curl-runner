@@ -18,9 +18,11 @@ import { metadata as postmanToYaml } from '@/app/(marketing)/tools/postman-to-ya
 import { metadata as toolsDatabase } from '@/app/(marketing)/tools-database/page';
 import { metadata as ciUseCase } from '@/app/(marketing)/use-cases/ci-api-testing/page';
 import { metadata as localUseCase } from '@/app/(marketing)/use-cases/local-api-testing/page';
+import { generateMetadata as docsMetadata } from '@/app/docs/[[...slug]]/page';
 import { ALTERNATIVE_PAGES } from '@/lib/alternative-pages';
 import { getPosts } from '@/lib/blog';
 import { getAllFeatures } from '@/lib/features-data';
+import { source } from '@/lib/source';
 
 // Google cuts titles at about 60 characters and descriptions at about 160.
 const MAX_TITLE = 60;
@@ -69,6 +71,9 @@ async function allPages(): Promise<[string, Metadata][]> {
       await alternativeMetadata({ params: Promise.resolve({ tool: a.slug }) }),
     ]);
   }
+  for (const d of source.getPages()) {
+    pages.push([d.url, await docsMetadata({ params: Promise.resolve({ slug: d.slugs }) })]);
+  }
   for (const p of getPosts()) {
     pages.push([
       `/blog/${p.slug}`,
@@ -79,7 +84,7 @@ async function allPages(): Promise<[string, Metadata][]> {
 }
 
 describe('search snippets', () => {
-  it('keeps every marketing title within 60 characters', async () => {
+  it('keeps every page title within 60 characters', async () => {
     const long = (await allPages())
       .map(([path, meta]) => [path, renderedTitle(meta)] as const)
       .filter(([, title]) => title.length > MAX_TITLE)
@@ -87,7 +92,7 @@ describe('search snippets', () => {
     expect(long).toEqual([]);
   });
 
-  it('keeps every marketing description between 50 and 160 characters', async () => {
+  it('keeps every page description between 50 and 160 characters', async () => {
     const bad = (await allPages())
       .map(([path, meta]) => [path, String(meta.description ?? '')] as const)
       .filter(([, d]) => d.length < 50 || d.length > MAX_DESCRIPTION)
