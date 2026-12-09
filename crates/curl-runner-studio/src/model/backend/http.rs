@@ -359,8 +359,8 @@ impl Backend for HttpBackend {
             // The server names the page the browser opens: only a web page
             // (no other scheme, no `curl-runner://` callback of its own).
             check_server(&app).map_err(BackendError::Invalid)?;
-            self.pending.start(&url);
-            Ok(format!("{app}/sign-in?client=studio"))
+            let state = self.pending.start(&url);
+            Ok(format!("{app}/sign-in?client=studio&state={state}"))
         })
     }
 

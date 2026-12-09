@@ -78,10 +78,11 @@ fn live_server_round_trip() {
         url: server.clone(),
     }))
     .expect("the sign-in page");
-    assert!(url.ends_with("/sign-in?client=studio"), "{url}");
+    assert!(url.contains("/sign-in?client=studio&state="), "{url}");
     let account = block_on(b.complete_sign_in(&AuthCallback {
         server: server.clone(),
         code: handoff,
+        state: crate::model::backend::testing::state_of(&url),
     }))
     .expect("the handoff code redeems");
     assert!(account.email.contains('@'), "an account email");

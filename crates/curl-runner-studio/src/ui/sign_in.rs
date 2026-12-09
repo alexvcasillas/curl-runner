@@ -1257,14 +1257,16 @@ mod tests {
         assert!(ws.read_with(cx, |ws, _| ws.pending_link.is_some()));
         assert!(shows(cx, window, "Continue in browser"));
         click(cx, window, "sign-in-continue");
-        assert_eq!(cx.opened_url().as_deref(), Some(BROWSER));
+        let opened = cx.opened_url().expect("the sign-in page opens");
+        assert!(opened.starts_with(&format!("{BROWSER}&state=")), "{opened}");
+        let state = crate::model::backend::testing::state_of(&opened).unwrap();
         assert!(shows(cx, window, "Waiting for the browser…"));
         assert!(shows(cx, window, "Cancel"));
         assert!(sign_in_shown(cx, &ws));
         assert!(backend.account().is_none());
-        // The dashboard's answer.
+        // The dashboard's answer, echoing the page's `state`.
         let callback = format!(
-            "curl-runner://auth/callback?code=crh_mock&server={}",
+            "curl-runner://auth/callback?code=crh_mock&server={}&state={state}",
             Server::Cloud.url()
         );
         open_url(cx, window, &ws, &callback);
@@ -1293,14 +1295,17 @@ mod tests {
             url: "https://studio.api.example.com".into(),
         };
         futures::executor::block_on(backend.set_server(a.clone())).unwrap();
-        futures::executor::block_on(backend.sign_in_url(&a)).unwrap();
+        let page = futures::executor::block_on(backend.sign_in_url(&a)).unwrap();
+        let state = crate::model::backend::testing::state_of(&page).unwrap();
         futures::executor::block_on(backend.set_server(Server::Cloud)).unwrap();
         // A's callback arrives.
         open_url(
             cx,
             window,
             &ws,
-            "curl-runner://auth/callback?code=crh_mock&server=https://studio.api.example.com/",
+            &format!(
+                "curl-runner://auth/callback?code=crh_mock&server=https://studio.api.example.com/&state={state}"
+            ),
         );
         assert_eq!(
             backend.account_on(a.url()).unwrap().email,
