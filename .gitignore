@@ -64,3 +64,6 @@ playwright-report/
 
 # Internal specs, plans and mockups (kept local, never published)
 /docs/
+
+# Agent worktrees
+.claude/worktrees/

@@ -104,6 +104,7 @@ mod tests {
         let callback = AuthCallback {
             server: CLOUD_URL.into(),
             code: "crh_x".into(),
+            state: None,
         };
         assert!(unavailable(b.complete_sign_in(&callback)));
         assert!(unavailable(b.sign_out(CLOUD_URL)));

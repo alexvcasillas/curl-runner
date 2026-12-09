@@ -107,6 +107,23 @@ describe('email code', () => {
     expect(await redirected(actions.verifyCode(device))).toBe('/sign-in/device');
     const studio = form({ email: 'a@b.co', code: '123456', client: 'studio' });
     expect(await redirected(actions.verifyCode(studio))).toBe('/sign-in/studio');
+    // The studio's sign-in state survives, and only in its own shape.
+    const state = '0123456789abcdef0123456789abcdef';
+    const withState = form({
+      email: 'a@b.co',
+      code: '123456',
+      client: 'studio',
+      return_to: `/sign-in/studio?state=${state}`,
+    });
+    expect(await redirected(actions.verifyCode(withState))).toBe(`/sign-in/studio?state=${state}`);
+    for (const bad of [
+      '/sign-in/studio?state=XYZ',
+      '/elsewhere?state=' + state,
+      '//evil.example',
+    ]) {
+      const f = form({ email: 'a@b.co', code: '123456', client: 'studio', return_to: bad });
+      expect(await redirected(actions.verifyCode(f))).toBe('/sign-in/studio');
+    }
     // The API call itself stays client web.
     expect(fetchMock.mock.calls.every(([url]) => !String(url).includes('device'))).toBe(true);
   });

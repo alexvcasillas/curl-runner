@@ -3,6 +3,7 @@
 import { api } from '@/lib/api';
 import { env } from '@/lib/env';
 import { ApiError, messageFor } from '@/lib/errors';
+import { studioState } from '@/lib/sign-in';
 
 export type HandoffResult =
   | { ok: true; code: string; url: string }
@@ -28,12 +29,16 @@ export async function mintDeviceCode(): Promise<HandoffResult> {
   return 'code' in r ? { ok: true, code: r.code, url: '' } : { ok: false, message: r.message };
 }
 
-/** The studio's code and its `curl-runner://` link, minted on the person's click. */
-export async function mintStudioLink(): Promise<HandoffResult> {
+/**
+ * The studio's code and its `curl-runner://` link, minted on the person's click. The
+ * link echoes the studio's `state`; the studio refuses a callback without it.
+ */
+export async function mintStudioLink(state: string | null): Promise<HandoffResult> {
   const r = await mint('Studio');
   if (!('code' in r)) {
     return { ok: false, message: r.message };
   }
-  const url = `curl-runner://auth/callback?code=${encodeURIComponent(r.code)}&server=${encodeURIComponent(env().PUBLIC_API_URL)}`;
+  const s = studioState(state);
+  const url = `curl-runner://auth/callback?code=${encodeURIComponent(r.code)}&server=${encodeURIComponent(env().PUBLIC_API_URL)}${s ? `&state=${s}` : ''}`;
   return { ok: true, code: r.code, url };
 }

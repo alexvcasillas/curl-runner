@@ -440,10 +440,11 @@ fn a_restricted_link_needs_a_session_on_its_server() {
         block_on(b.latest_version(&link)),
         Err(BackendError::SignedOut)
     );
-    block_on(b.sign_in_url(&Server::for_url(&link.server))).unwrap();
+    let started = block_on(b.sign_in_url(&Server::for_url(&link.server))).unwrap();
     block_on(b.complete_sign_in(&AuthCallback {
         server: link.server.clone(),
         code: fixtures::MOCK_CODE.into(),
+        state: crate::model::backend::testing::state_of(&started),
     }))
     .unwrap();
     let c = block_on(b.resolve_link(&link)).unwrap();
@@ -912,10 +913,13 @@ fn owned_pulls_newer_and_refuses_stale_deletions() {
     );
 }
 
-fn callback(server: &str) -> AuthCallback {
+/// The dashboard's callback for the sign-in `started` (its page URL), which
+/// echoes the page's `state`.
+fn callback(server: &str, started: &str) -> AuthCallback {
     AuthCallback {
         server: server.into(),
         code: "crh_mock".into(),
+        state: crate::model::backend::testing::state_of(started),
     }
 }
 
@@ -924,10 +928,11 @@ fn sign_in_round_trip() {
     let d = tempfile::tempdir().unwrap();
     let b = mock(d.path());
     let url = block_on(b.sign_in_url(&Server::Cloud)).unwrap();
+    let state = crate::model::backend::testing::state_of(&url).expect("a state");
     assert_eq!(
         url,
         format!(
-            "curl-runner://auth/callback?code=crh_mock&server={}",
+            "curl-runner://auth/callback?code=crh_mock&server={}&state={state}",
             Server::Cloud.url()
         )
     );
@@ -964,17 +969,23 @@ fn sign_in_round_trip() {
 fn callback_without_pending_sign_in_is_refused() {
     let b = MockBackend::open(None, Duration::ZERO);
     let refused = Err(BackendError::Invalid(FOREIGN_CALLBACK.into()));
-    let complete = |server: &str| block_on(b.complete_sign_in(&callback(server))).map(|_| ());
-    assert_eq!(complete(Server::Cloud.url()), refused, "nothing pending");
+    let complete = |server: &str, started: &str| {
+        block_on(b.complete_sign_in(&callback(server, started))).map(|_| ())
+    };
+    assert_eq!(
+        complete(Server::Cloud.url(), ""),
+        refused,
+        "nothing pending"
+    );
     // Pending on Cloud: another server's callback is still refused.
-    block_on(b.sign_in_url(&Server::Cloud)).unwrap();
-    assert_eq!(complete("https://evil.test"), refused);
+    let cloud = block_on(b.sign_in_url(&Server::Cloud)).unwrap();
+    assert_eq!(complete("https://evil.test", &cloud), refused);
     // Plain http, even pending, is refused: the code would travel in clear.
     let http = Server::SelfHosted {
         url: "http://curl-runner.example.com".into(),
     };
     assert!(block_on(b.sign_in_url(&http)).is_err(), "refused up front");
-    assert_eq!(complete("http://curl-runner.example.com"), refused);
+    assert_eq!(complete("http://curl-runner.example.com", &cloud), refused);
     assert_eq!(b.account_on("https://evil.test"), None);
     assert_eq!(b.account_on("http://curl-runner.example.com"), None);
     let sent = dev(&b).recorded();
@@ -986,11 +997,41 @@ fn callback_without_pending_sign_in_is_refused() {
     let local = Server::SelfHosted {
         url: "http://localhost:8080/".into(),
     };
-    block_on(b.sign_in_url(&local)).unwrap();
-    assert_eq!(complete("http://localhost:8080"), Ok(()));
+    let started = block_on(b.sign_in_url(&local)).unwrap();
+    assert_eq!(complete("http://localhost:8080", &started), Ok(()));
     assert!(b.account_on("http://localhost:8080").is_some());
     // Cloud's own sign-in still waits, and works.
-    assert_eq!(complete(Server::Cloud.url()), Ok(()));
+    assert_eq!(complete(Server::Cloud.url(), &cloud), Ok(()));
+}
+
+/// Login CSRF: while a sign-in is pending, a callback with another page's
+/// code but a missing or wrong `state` is refused and sends nothing.
+#[test]
+fn callback_with_wrong_state_is_refused() {
+    let b = MockBackend::open(None, Duration::ZERO);
+    let refused = Err(BackendError::Invalid(FOREIGN_CALLBACK.into()));
+    let started = block_on(b.sign_in_url(&Server::Cloud)).unwrap();
+    let real = callback(Server::Cloud.url(), &started);
+    let state = real.state.clone().expect("the page carries a state");
+    let mut other = state.clone().into_bytes();
+    other[0] = if other[0] == b'0' { b'1' } else { b'0' };
+    let forged = [None, Some(String::from_utf8(other).unwrap())];
+    for state in forged {
+        let cb = AuthCallback {
+            state,
+            ..real.clone()
+        };
+        assert_eq!(block_on(b.complete_sign_in(&cb)).map(|_| ()), refused);
+    }
+    assert!(
+        !dev(&b).recorded().iter().any(|c| c.starts_with("redeem")),
+        "no code was sent"
+    );
+    // The real callback still works: a forged one doesn't use up the sign-in.
+    assert!(block_on(b.complete_sign_in(&real)).is_ok());
+    // And a second sign-in gets a new state.
+    let again = block_on(b.sign_in_url(&Server::Cloud)).unwrap();
+    assert_ne!(callback(Server::Cloud.url(), &again).state, Some(state));
 }
 
 #[test]
@@ -1002,16 +1043,16 @@ fn pending_sign_in_expires_after_10_minutes() {
     };
     let b = MockBackend::open(None, Duration::ZERO).with_clock(clock);
     let advance = |secs: u64| *now.lock().unwrap() += Duration::from_secs(secs);
-    block_on(b.sign_in_url(&Server::Cloud)).unwrap();
+    let started = block_on(b.sign_in_url(&Server::Cloud)).unwrap();
     advance(10 * 60 + 1);
     assert_eq!(
-        block_on(b.complete_sign_in(&callback(Server::Cloud.url()))).map(|_| ()),
+        block_on(b.complete_sign_in(&callback(Server::Cloud.url(), &started))).map(|_| ()),
         Err(BackendError::Invalid(FOREIGN_CALLBACK.into()))
     );
     assert_eq!(b.account(), None);
-    block_on(b.sign_in_url(&Server::Cloud)).unwrap();
+    let started = block_on(b.sign_in_url(&Server::Cloud)).unwrap();
     advance(10 * 60 - 1);
-    assert!(block_on(b.complete_sign_in(&callback(Server::Cloud.url()))).is_ok());
+    assert!(block_on(b.complete_sign_in(&callback(Server::Cloud.url(), &started))).is_ok());
 }
 
 #[test]
