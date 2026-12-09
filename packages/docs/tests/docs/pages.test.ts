@@ -130,6 +130,43 @@ describe('docs pages', () => {
   });
 });
 
+describe('retry and installation guides', () => {
+  const read = (file: string) => readFileSync(join(CONTENT_DIR, file), 'utf8');
+  const retry = read('features/retry-mechanism.mdx');
+  const install = read('installation.mdx');
+  const emDash = String.fromCharCode(0x2014);
+
+  it('links the retry guide to installation and quick start', () => {
+    expect(retry).toContain('](/docs/installation)');
+    expect(retry).toContain('](/docs/quick-start)');
+    expect(retry).toContain('](/features/retry-mechanism)');
+  });
+
+  it('covers failure conditions, exhausted retries and backoff', () => {
+    expect(retry).toContain('## What retries and what does not');
+    expect(retry).toContain('## When retries run out');
+    expect(retry).toContain('Operation returned retriable result');
+    expect(retry).toContain('delay × backoff^(n-1)');
+  });
+
+  it('does not claim the CLI flags override a request retry block', () => {
+    expect(retry).toContain('keeps its own settings');
+    expect(retry).not.toContain('Override retry count globally');
+  });
+
+  it('says curl-runner is not curl and needs no separate curl', () => {
+    expect(install).toContain('## curl-runner is not curl');
+    expect(install).toContain('you do not install curl first');
+    expect(install).toContain('](/docs/quick-start)');
+    expect(install).toContain('](/docs/features/retry-mechanism)');
+  });
+
+  it('keeps em dashes out of both guides', () => {
+    expect(retry).not.toContain(emDash);
+    expect(install).not.toContain(emDash);
+  });
+});
+
 describe('features docs', () => {
   it('has no link entries left for features pages in the root meta', () => {
     const meta = JSON.parse(readFileSync(join(CONTENT_DIR, 'meta.json'), 'utf8')) as {
@@ -240,6 +277,16 @@ describe('redirects', () => {
     expect(redirects).toContainEqual({
       source: '/sitemap.html',
       destination: '/sitemap.xml',
+      permanent: true,
+    });
+  });
+
+  // An external link truncated to /inst 404'd in the Supapulse audit; it meant the install page.
+  it('sends /inst to /downloads permanently', async () => {
+    const redirects = (await nextConfig.redirects?.()) ?? [];
+    expect(redirects).toContainEqual({
+      source: '/inst',
+      destination: '/downloads',
       permanent: true,
     });
   });

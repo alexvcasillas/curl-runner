@@ -44,6 +44,8 @@ export interface FeatureData {
   exampleIntro?: string;
   /** Replaces the "Install curl-runner" button. */
   secondaryCta?: { label: string; href: string };
+  /** Internal links shown under "Related guides". */
+  related?: { href: string; title: string; description: string }[];
 }
 
 /** Trim the template's outer blank lines and end with one newline, like a file. */
@@ -179,7 +181,7 @@ request:
     seoTitle: 'Retry failed curl requests with backoff',
     headline: 'Flaky networks shouldn’t fail your suite.',
     description:
-      'Retry failed curl requests with a count, delay and backoff. 429, 500, 502, 503 and 504 retry by default; a 400 doesn’t.',
+      'Retry failed HTTP requests with a count, delay and backoff. 429 and 5xx retry by default, a 400 doesn’t, and a 503 that never recovers fails the run.',
     example: {
       filename: 'retry.yaml',
       yaml: yaml(`
@@ -188,11 +190,24 @@ global:
     retry: { count: 3, delay: 1000, backoff: 2, retryableStatuses: [429, 500, 502, 503] }
 
 requests:
+  # Waits 1s, 2s, then 4s between attempts. A 400 is never retried.
   - name: Flaky upstream
     url: https://api.example.com/data
+
+  # Own policy: five retries, a flat 2s apart.
+  - name: Slow warm-up
+    url: https://api.example.com/warm
     retry:
       count: 5
       delay: 2000
+      backoff: 1
+
+  # A 503 after the last retry fails the request with
+  # "Operation returned retriable result".
+  - name: Must be up
+    url: https://api.example.com/health
+    expect:
+      status: 200
 `),
     },
     benefits: [
@@ -209,7 +224,7 @@ requests:
       {
         title: 'Only the right failures',
         description:
-          'Retries 429, 500, 502, 503 and 504, never a 400 your request deserved. Dropped connections and timeouts retry too, and a 429’s Retry-After is honoured.',
+          'Retries 429, 500, 502, 503 and 504, never a 400 your request deserved. Dropped connections and timeouts retry too, and a 429’s Retry-After is honoured. When the retries run out, the request fails.',
       },
     ],
     goodFor: [
@@ -217,6 +232,28 @@ requests:
       'Rate-limited APIs that answer 429',
       'Services that take a moment to warm up after a deploy',
       'Smoke tests against shared staging environments',
+    ],
+    related: [
+      {
+        href: '/docs/features/retry-mechanism',
+        title: 'Retry guide',
+        description: 'Every option, what retries and what happens when retries run out.',
+      },
+      {
+        href: '/features/response-validation',
+        title: 'Response validation',
+        description: 'Check the final response once the retries are done.',
+      },
+      {
+        href: '/docs/quick-start',
+        title: 'Quick start',
+        description: 'Write and run your first YAML request in minutes.',
+      },
+      {
+        href: '/docs/installation',
+        title: 'Install curl-runner',
+        description: 'One native binary. You do not need curl installed.',
+      },
     ],
     keywords: [
       'curl retry',

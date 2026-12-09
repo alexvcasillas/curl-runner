@@ -1,5 +1,6 @@
 import { Download } from 'lucide-react';
 import type { Metadata } from 'next';
+import Link from 'next/link';
 import { Eyebrow } from '@/components/site/Eyebrow';
 import { InstallTabs } from '@/components/site/InstallTabs';
 import { SiteHeader } from '@/components/site/SiteHeader';
@@ -56,8 +57,16 @@ export default async function DownloadsPage() {
             One binary. Every platform.
           </h1>
           <p className="mt-6 mb-0 max-w-160 text-[19px] leading-[1.6] text-fg-secondary">
-            A single static executable with libcurl built in. Nothing else to install — no Node, no
-            Bun, no curl.
+            curl-runner is its own program, not the curl command. It is one static executable with
+            libcurl built in, so there is nothing else to install: no Node, no Bun, no separate
+            curl. See the{' '}
+            <Link
+              href="/docs/installation"
+              className="text-fg underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-brand"
+            >
+              installation guide
+            </Link>{' '}
+            for details.
           </p>
         </section>
 
