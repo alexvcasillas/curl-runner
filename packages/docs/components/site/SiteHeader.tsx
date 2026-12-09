@@ -13,7 +13,7 @@ export type SiteSection =
 
 const NAV: { label: string; href: string; section?: SiteSection }[] = [
   { label: 'Docs', href: '/docs', section: 'docs' },
-  { label: 'Features', href: '/features/parallel-execution', section: 'features' },
+  { label: 'Features', href: '/features', section: 'features' },
   { label: 'Collections', href: '/collections', section: 'collections' },
   { label: 'Alternatives', href: '/alternatives', section: 'alternatives' },
   { label: 'Downloads', href: '/downloads', section: 'downloads' },

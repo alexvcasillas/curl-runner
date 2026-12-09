@@ -54,6 +54,9 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          # PR caches can't be shared across PRs and evicted main's; only main saves.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test -p curl-runner-server --features db-tests
       - run: cargo clippy -p curl-runner-server --all-targets --features db-tests -- -D warnings
       # aws-lc-rs needs cmake and a C cross toolchain the image doesn't have.

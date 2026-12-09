@@ -1,7 +1,9 @@
 import type { Metadata } from 'next';
+import Link from 'next/link';
 import { ButtonLink } from '@/components/site/ButtonLink';
 import { Eyebrow } from '@/components/site/Eyebrow';
 import { GITHUB_URL, SiteHeader } from '@/components/site/SiteHeader';
+import { ALTERNATIVE_PAGES } from '@/lib/alternative-pages';
 import { COMPARISON_CARDS, COMPARISON_CHECKED, COMPARISON_ROWS } from '@/lib/alternatives';
 import { pageMetadata } from '@/lib/site';
 
@@ -15,6 +17,7 @@ export const metadata: Metadata = pageMetadata({
 });
 
 const H2 = 'm-0 text-[clamp(30px,4vw,44px)] leading-[1.1] font-bold tracking-[-0.035em] text-fg';
+const PAGE_BY_TOOL = new Map(ALTERNATIVE_PAGES.map((p) => [p.tool, p.slug]));
 const CELL = 'border-b border-hairline px-5 py-4 align-top';
 
 export default function AlternativesPage() {
@@ -125,9 +128,30 @@ export default function AlternativesPage() {
                     <p className="m-0 text-fg-secondary">{c.pickTool}</p>
                   </div>
                 </div>
+                {PAGE_BY_TOOL.has(c.tool) ? (
+                  <Link
+                    href={`/alternatives/${PAGE_BY_TOOL.get(c.tool)}`}
+                    className="text-sm text-fg underline underline-offset-4 hover:text-white focus-visible:outline-2 focus-visible:outline-brand"
+                  >
+                    Full comparison with {c.tool}
+                  </Link>
+                ) : null}
               </article>
             ))}
           </div>
+        </section>
+
+        <section aria-label="Detailed comparisons" className="mx-auto max-w-[1200px] px-6 pb-24">
+          <h2 className={`${H2} mb-6`}>Detailed comparisons</h2>
+          <ul className="m-0 flex list-none flex-wrap gap-3 p-0">
+            {ALTERNATIVE_PAGES.map((p) => (
+              <li key={p.slug}>
+                <ButtonLink href={`/alternatives/${p.slug}`} variant="secondary" size="lg">
+                  curl-runner vs {p.tool}
+                </ButtonLink>
+              </li>
+            ))}
+          </ul>
         </section>
 
         <section aria-label="Get started" className="border-t border-hairline">

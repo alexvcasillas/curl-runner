@@ -97,4 +97,21 @@ describe('features data', () => {
     expect(f?.fromCurl?.href).toBe('https://curl.se/docs/manpage.html#--retry');
     expect(f?.example.yaml).toContain('retryableStatuses: [429, 500, 502, 503]');
   });
+
+  it('shows backoff and a failing request in the retry example', () => {
+    const yaml = getFeatureBySlug('retry-mechanism')?.example.yaml ?? '';
+    expect(yaml).toContain('backoff: 2');
+    expect(yaml).toContain('Operation returned retriable result');
+    expect(yaml).toContain('expect:');
+  });
+
+  it('links the retry page to the guide, validation, quick start and installation', () => {
+    const hrefs = getFeatureBySlug('retry-mechanism')?.related?.map((r) => r.href);
+    expect(hrefs).toEqual([
+      '/docs/features/retry-mechanism',
+      '/features/response-validation',
+      '/docs/quick-start',
+      '/docs/installation',
+    ]);
+  });
 });

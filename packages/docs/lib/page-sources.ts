@@ -7,6 +7,7 @@ const CLI_CHANGELOG = '../cli/CHANGELOG.md';
 /** Marketing routes and their sources. */
 export const MARKETING_PAGES: { path: string; sources: string[] }[] = [
   { path: '', sources: ['app/(marketing)/page.tsx', 'lib/home-features.ts'] },
+  { path: '/features', sources: ['app/(marketing)/features/page.tsx', 'lib/features-data.ts'] },
   {
     path: '/alternatives',
     sources: ['app/(marketing)/alternatives/page.tsx', 'lib/alternatives.ts'],
@@ -19,6 +20,14 @@ export const MARKETING_PAGES: { path: string; sources: string[] }[] = [
     path: '/use-cases/ci-api-testing',
     sources: ['app/(marketing)/use-cases/ci-api-testing/page.tsx', 'lib/use-cases.ts'],
   },
+  ...['postman', 'insomnia', 'bruno', 'curl'].map((slug) => ({
+    path: `/alternatives/${slug}`,
+    sources: [
+      'app/(marketing)/alternatives/[tool]/page.tsx',
+      'lib/alternative-pages.ts',
+      'lib/alternatives.ts',
+    ],
+  })),
   { path: '/collections', sources: ['app/(marketing)/collections/page.tsx', 'lib/gallery.ts'] },
   { path: '/downloads', sources: ['app/(marketing)/downloads/page.tsx', CLI_CHANGELOG] },
   { path: '/tools-database', sources: ['app/(marketing)/tools-database/page.tsx', CLI_CHANGELOG] },

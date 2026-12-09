@@ -20,8 +20,41 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # What this change needs (scripts/ci-changes.sh). Pull requests that only touch
+  # Rust or changesets skip linting; pushes to main and manual runs lint.
+  changes:
+    name: Changes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      js: ${{ steps.areas.outputs.js }}
+    steps:
+      - name: Checkout script
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          sparse-checkout: scripts/ci-changes.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Detect changed areas
+        id: areas
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          if [ -n "$PR" ]; then
+            gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename' \
+              | sh scripts/ci-changes.sh | tee -a "$GITHUB_OUTPUT"
+          else
+            sh scripts/ci-changes.sh --all | tee -a "$GITHUB_OUTPUT"
+          fi
+
   lint-and-check:
     name: Lint and Check
+    needs: changes
+    if: needs.changes.outputs.js == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repo
