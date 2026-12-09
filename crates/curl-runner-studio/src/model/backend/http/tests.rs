@@ -485,6 +485,51 @@ fn resolve_public_without_session() {
     assert!(log.iter().all(|(_, _, auth)| auth.is_none()), "{log:?}");
 }
 
+/// A server whose card carries the inputs and top folders: the link opens
+/// from the card alone, without downloading the snapshot.
+#[test]
+fn resolve_uses_the_card_when_it_carries_inputs() {
+    let log: Log = Log::default();
+    let l = log.clone();
+    let srv = TestServer::with_handler(move |r: Request| {
+        l.lock()
+            .unwrap()
+            .push((r.method.clone(), r.url.clone(), None));
+        let info = shared_info("public", 4);
+        let card = format!(
+            r#"{},"inputs":[{{"name":"API_TOKEN","description":"Your own token.","secret":true,"required":true,"locked":false,"default":null}}],"folders":["rates","labels","tracking","zones"]}}"#,
+            info.trim_end_matches('}')
+        );
+        match r.url.strip_prefix(&format!("/v1/shared/{TOKEN}")) {
+            Some("") => json(200, &card),
+            _ => json(500, r#"{"error":"internal","message":"not this one"}"#),
+        }
+    });
+    let (b, _) = backend(None);
+    let c = block_on(b.resolve_link(&link(&srv))).unwrap();
+    assert_eq!(
+        c.summary, "rates, labels, tracking",
+        "at most three folders"
+    );
+    assert_eq!(c.variables.len(), 1);
+    assert_eq!(c.variables[0].name, "API_TOKEN");
+    let log = log.lock().unwrap();
+    assert_eq!(log.len(), 1, "only the card was fetched: {log:?}");
+}
+
+/// An older server's card has no inputs: the snapshot fills them in.
+#[test]
+fn resolve_falls_back_to_the_snapshot_on_older_servers() {
+    let (srv, log) = shared_server("public");
+    let (b, _) = backend(None);
+    block_on(b.resolve_link(&link(&srv))).unwrap();
+    let log = log.lock().unwrap();
+    assert!(
+        log.iter().any(|(_, p, _)| p.ends_with("/snapshot")),
+        "{log:?}"
+    );
+}
+
 #[test]
 fn resolve_restricted_needs_sign_in() {
     let (srv, log) = shared_server("restricted");
