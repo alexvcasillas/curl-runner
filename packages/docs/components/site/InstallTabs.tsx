@@ -95,11 +95,7 @@ export function InstallTabs({ methods, defaultId, showNote }: InstallTabsProps) 
           </span>
           <code className="grow overflow-x-auto whitespace-nowrap text-fg">{selected.command}</code>
           <span className="-my-3 -mr-2.5">
-            <CopyButton
-              text={selected.command}
-              label="Copy install command"
-              event={{ name: 'install_copy', data: { method: selected.id } }}
-            />
+            <CopyButton text={selected.command} label="Copy install command" />
           </span>
         </div>
         {showNote ? (
