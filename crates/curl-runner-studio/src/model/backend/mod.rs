@@ -513,11 +513,19 @@ impl ShareLink {
 }
 
 /// The dashboard's answer to `Continue in browser`:
-/// `curl-runner://auth/callback?code=crh_…&server={api}`.
+/// `curl-runner://auth/callback?code=crh_…&server={api}&state={state}`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthCallback {
     pub server: String,
     pub code: String,
+    /// The `state` the sign-in started with ([`PendingSignIns::start`]).
+    /// `None` from a dashboard that doesn't echo it: refused.
+    pub state: Option<String>,
+}
+
+/// A `state` as [`PendingSignIns::start`] makes it: 32 lowercase hex digits.
+fn valid_state(s: &str) -> bool {
+    s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 impl AuthCallback {
@@ -537,7 +545,12 @@ impl AuthCallback {
         let server = get("server")
             .map(|s| s.trim_end_matches('/').to_string())
             .filter(|s| !s.is_empty())?;
-        Some(AuthCallback { server, code })
+        let state = get("state").filter(|s| valid_state(s));
+        Some(AuthCallback {
+            server,
+            code,
+            state,
+        })
     }
 }
 
@@ -1007,13 +1020,23 @@ pub mod testing {
         sign_in_with(b, fixtures::EMAIL_CODE)
     }
 
+    /// The `state` a sign-in page URL carries, as the dashboard echoes it.
+    pub fn state_of(url: &str) -> Option<String> {
+        url::Url::parse(url)
+            .ok()?
+            .query_pairs()
+            .find(|(k, _)| k == "state")
+            .map(|(_, v)| v.into_owned())
+    }
+
     fn sign_in_with(b: &dyn Backend, code: &str) -> Account {
         use futures::executor::block_on;
         let server = b.server();
-        block_on(b.sign_in_url(&server)).unwrap();
+        let url = block_on(b.sign_in_url(&server)).unwrap();
         let callback = AuthCallback {
             server: server.url().trim_end_matches('/').to_string(),
             code: code.into(),
+            state: state_of(&url),
         };
         block_on(b.complete_sign_in(&callback)).unwrap()
     }
@@ -1044,7 +1067,8 @@ pub mod testing {
         /// `share_settings` fails as offline while set.
         pub fail_share_settings: std::sync::atomic::AtomicBool,
         /// When set, `sign_in_url` (still started on the inner backend)
-        /// answers with this page, as a real server does.
+        /// answers with this page plus the sign-in's `state`, as a real
+        /// server does.
         pub browser_url: Mutex<Option<String>>,
         /// When set, every share has this snapshot as its latest version
         /// (asked of the inner backend first, so offline still fails).
@@ -1084,7 +1108,17 @@ pub mod testing {
             let started = self.inner.sign_in_url(server);
             Box::pin(async move {
                 let url = started.await?;
-                Ok(self.browser_url.lock().unwrap().clone().unwrap_or(url))
+                // A real dashboard page carries the sign-in's `state`.
+                Ok(match self.browser_url.lock().unwrap().clone() {
+                    Some(page) => match state_of(&url) {
+                        Some(state) => {
+                            let sep = if page.contains('?') { '&' } else { '?' };
+                            format!("{page}{sep}state={state}")
+                        }
+                        None => page,
+                    },
+                    None => url,
+                })
             })
         }
         fn complete_sign_in(&self, callback: &AuthCallback) -> BoxFut<'_, Account> {
@@ -1307,13 +1341,27 @@ mod tests {
     fn auth_callback_parse() {
         assert_eq!(
             AuthCallback::parse(
-                "curl-runner://auth/callback?code=crh_abc123&server=https%3A%2F%2Fapi.x.test"
+                "curl-runner://auth/callback?code=crh_abc123&server=https%3A%2F%2Fapi.x.test&state=0123456789abcdef0123456789abcdef"
             ),
             Some(AuthCallback {
                 server: API.into(),
-                code: "crh_abc123".into()
+                code: "crh_abc123".into(),
+                state: Some("0123456789abcdef0123456789abcdef".into()),
             })
         );
+        // No `state`, or one that isn't ours in shape: parsed without it
+        // (then refused by `PendingSignIns::redeem`).
+        for state in [
+            "",
+            "&state=",
+            "&state=XYZ",
+            "&state=0123456789ABCDEF0123456789ABCDEF",
+        ] {
+            let url = format!(
+                "curl-runner://auth/callback?code=crh_abc123&server=https%3A%2F%2Fapi.x.test{state}"
+            );
+            assert_eq!(AuthCallback::parse(&url).unwrap().state, None, "{state}");
+        }
         for bad in [
             "curl-runner://auth/callback?code=crh_abc123",
             "curl-runner://auth/callback?server=https%3A%2F%2Fapi.x.test",

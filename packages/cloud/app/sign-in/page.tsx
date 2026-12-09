@@ -4,7 +4,7 @@ import { AuthShell } from '@/components/AuthShell';
 import { Notice } from '@/components/Notice';
 import { api } from '@/lib/api';
 import { getViewer } from '@/lib/public-data';
-import { destination, first, type Provider, parseClient } from '@/lib/sign-in';
+import { destination, first, type Provider, parseClient, studioPath } from '@/lib/sign-in';
 import type { Info } from '@/lib/types';
 import { SignInForm } from './SignInForm';
 
@@ -17,7 +17,11 @@ export default async function SignInPage({
 }) {
   const sp = await searchParams;
   const client = parseClient(first(sp.client));
-  const returnTo = destination(first(sp.return_to), client);
+  // The studio's `state` rides along to its hand-off page, through every sign-in method.
+  const returnTo = destination(
+    client === 'studio' ? studioPath(first(sp.state)) : first(sp.return_to),
+    client,
+  );
 
   if (await getViewer()) {
     redirect(returnTo);

@@ -155,6 +155,8 @@ describe('/sign-in/device', () => {
   });
 });
 
+const STATE = '0123456789abcdef0123456789abcdef';
+
 describe('/sign-in/studio', () => {
   it('mints nothing on load; the click mints a Studio code and opens the app', async () => {
     const user = userEvent.setup();
@@ -170,11 +172,12 @@ describe('/sign-in/studio', () => {
       configurable: true,
       value: Object.defineProperty(loc, 'href', { set: hrefSet, get: () => 'http://localhost/' }),
     });
-    render(await StudioPage());
+    render(await StudioPage({ searchParams: Promise.resolve({ state: STATE }) }));
     expect(handoffCalls()).toHaveLength(0);
     expect(screen.queryByRole('link', { name: 'Open curl-runner studio' })).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Open curl-runner studio' }));
-    const expected = `curl-runner://auth/callback?code=crh_studio1&server=${encodeURIComponent('https://api.example.com')}`;
+    // The link echoes the studio's sign-in state.
+    const expected = `curl-runner://auth/callback?code=crh_studio1&server=${encodeURIComponent('https://api.example.com')}&state=${STATE}`;
     const open = await screen.findByRole('link', { name: 'Open curl-runner studio' });
     expect(open).toHaveAttribute('href', expected);
     expect(hrefSet).toHaveBeenCalledWith(expected);
@@ -184,5 +187,27 @@ describe('/sign-in/studio', () => {
       'https://www.curl-runner.com/downloads',
     );
     expect(JSON.parse(handoffCalls()[0][1].body)).toEqual({ session_label: 'Studio' });
+  });
+
+  it("drops a state that is not the studio's shape", async () => {
+    const user = userEvent.setup();
+    jar.current = cookieJar({ cr_session: 'crs_ok' });
+    incoming.current = new Headers({ 'x-pathname': '/sign-in/studio' });
+    byPath({ '/v1/me': me, '/v1/auth/handoff': () => json(200, { code: 'crh_studio2' }) });
+    const loc = { ...window.location } as Record<string, unknown>;
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: Object.defineProperty(loc, 'href', { set: vi.fn(), get: () => 'http://localhost/' }),
+    });
+    render(
+      await StudioPage({
+        searchParams: Promise.resolve({ state: 'x&server=https://evil.example' }),
+      }),
+    );
+    await user.click(screen.getByRole('button', { name: 'Open curl-runner studio' }));
+    const open = await screen.findByRole('link', { name: 'Open curl-runner studio' });
+    expect(open.getAttribute('href')).toBe(
+      `curl-runner://auth/callback?code=crh_studio2&server=${encodeURIComponent('https://api.example.com')}`,
+    );
   });
 });

@@ -1595,10 +1595,11 @@ mod gpui_tests {
             url: srv.base_url.clone(),
         };
         block_on(backend.set_server(server.clone())).unwrap();
-        block_on(backend.sign_in_url(&server)).unwrap();
+        let started = block_on(backend.sign_in_url(&server)).unwrap();
         block_on(backend.complete_sign_in(&AuthCallback {
             server: srv.base_url.clone(),
             code: "crh_abc".into(),
+            state: crate::model::backend::testing::state_of(&started),
         }))
         .unwrap();
         (srv, Arc::new(backend))
