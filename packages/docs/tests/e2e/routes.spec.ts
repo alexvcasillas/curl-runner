@@ -21,3 +21,11 @@ test('/inst redirects to /downloads', async ({ page }) => {
   expect(res?.status()).toBe(200);
   await expect(page).toHaveURL(/\/downloads$/);
 });
+
+test('guessed sitemap names redirect to the sitemap', async ({ request }) => {
+  for (const path of ['/sitemap_index.xml', '/sitemap.txt', '/news-sitemap.xml']) {
+    const res = await request.get(path, { maxRedirects: 0 });
+    expect(res.status(), path).toBe(308);
+    expect(new URL(res.headers().location ?? '', 'http://x').pathname, path).toBe('/sitemap.xml');
+  }
+});

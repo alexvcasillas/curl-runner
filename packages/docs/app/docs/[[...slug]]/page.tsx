@@ -56,7 +56,9 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const url = `${SITE_URL}${page.url}`;
   const isIndex = page.slugs.length === 0;
   const ogImage = getDocsOgUrl(page);
-  const docsTitle = isIndex ? 'curl-runner docs' : `${page.data.title} — curl-runner docs`;
+  const docsTitle = isIndex
+    ? 'curl-runner docs: run HTTP requests from YAML'
+    : `${page.data.title} — curl-runner docs`;
 
   return {
     title: { absolute: docsTitle },
