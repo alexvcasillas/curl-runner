@@ -752,6 +752,12 @@ impl Workspace {
             for rel in &scan.too_big {
                 log::info!("sync: {} stays local (over 1 MB)", rel.display());
             }
+            for rel in &scan.refused {
+                log::info!(
+                    "sync: {} stays local (the server can't store it)",
+                    rel.display()
+                );
+            }
             let kept: HashSet<PathBuf> = scan.kept_local().cloned().collect();
             let files = outgoing(scan.files, &base);
             let sent: HashMap<PathBuf, String> = files

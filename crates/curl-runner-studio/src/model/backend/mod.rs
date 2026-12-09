@@ -953,8 +953,7 @@ pub fn scan_sync_files(root: &Path) -> SyncScan {
             scan.unreadable.push(rel);
             continue;
         }
-        if let Err(e) = curl_runner_cloud_proto::validate_path(&wire_path(&rel)) {
-            log::info!("sync: {} stays local ({e})", rel.display());
+        if curl_runner_cloud_proto::validate_path(&wire_path(&rel)).is_err() {
             scan.refused.push(rel);
             continue;
         }
@@ -964,10 +963,7 @@ pub fn scan_sync_files(root: &Path) -> SyncScan {
         }
         match std::fs::read_to_string(&path) {
             // The server stores text without NUL.
-            Ok(text) if text.contains('\0') => {
-                log::info!("sync: {} stays local (has a NUL byte)", rel.display());
-                scan.refused.push(rel);
-            }
+            Ok(text) if text.contains('\0') => scan.refused.push(rel),
             Ok(text) => scan.files.push(SyncFile::new(rel, text)),
             Err(_) => scan.unreadable.push(rel),
         }
