@@ -124,7 +124,7 @@ export const ALTERNATIVE_PAGES: readonly AlternativePage[] = [
   {
     slug: 'postman',
     tool: 'Postman',
-    metaTitle: 'curl-runner vs Postman: features, pricing, CI and import',
+    metaTitle: 'curl-runner vs Postman: pricing, CI, import',
     description:
       'curl-runner vs Postman, checked against Postman docs and pricing. YAML test files and one binary in CI versus a GUI platform, plus how to import a collection.',
     h1: 'curl-runner vs Postman',
@@ -196,7 +196,7 @@ export const ALTERNATIVE_PAGES: readonly AlternativePage[] = [
   {
     slug: 'insomnia',
     tool: 'Insomnia',
-    metaTitle: 'curl-runner vs Insomnia: features, pricing, CI and import',
+    metaTitle: 'curl-runner vs Insomnia: pricing, CI, import',
     description:
       'curl-runner vs Insomnia, checked against Insomnia docs and pricing. YAML files and one binary in CI versus a desktop API client with the inso CLI.',
     h1: 'curl-runner vs Insomnia',
@@ -272,7 +272,7 @@ export const ALTERNATIVE_PAGES: readonly AlternativePage[] = [
   {
     slug: 'bruno',
     tool: 'Bruno',
-    metaTitle: 'curl-runner vs Bruno: features, pricing, CI and import',
+    metaTitle: 'curl-runner vs Bruno: pricing, CI, import',
     description:
       'curl-runner vs Bruno, checked against Bruno docs and pricing. Two git-friendly, file-based API clients compared on CI, import, price and trade-offs.',
     h1: 'curl-runner vs Bruno',
@@ -362,9 +362,9 @@ export const ALTERNATIVE_PAGES: readonly AlternativePage[] = [
   {
     slug: 'curl',
     tool: 'curl',
-    metaTitle: 'curl-runner vs curl: when a script is enough and when it is not',
+    metaTitle: 'curl-runner vs curl: when to switch',
     description:
-      'curl-runner vs plain curl. curl-runner runs on libcurl and adds assertions, variables, retries and reports. See the same check both ways and how to convert a command.',
+      'curl-runner vs plain curl: same libcurl, plus assertions, variables, retries and reports. The same check both ways, and how to convert a command.',
     h1: 'curl-runner vs curl',
     intro:
       'curl-runner is not a replacement for curl. It runs on libcurl and adds what a script of curl commands ends up reimplementing: assertions, variables, chaining, retries and a report. For a single request, plain curl is the better tool.',

@@ -7,11 +7,11 @@ export const CI_PATH = '/use-cases/ci-api-testing';
 
 export const LOCAL_TITLE = 'Local API testing with YAML';
 export const LOCAL_DESCRIPTION =
-  'Test an API on your machine with a YAML file: write requests and checks, run them against localhost, re-run on every save with watch mode, and read the exit code.';
+  'Test an API on your machine with a YAML file: write requests and checks, run them against localhost and re-run on every save with watch mode.';
 
 export const CI_TITLE = 'API testing in CI with GitHub Actions';
 export const CI_DESCRIPTION =
-  'Run API tests in CI with one binary. A GitHub Actions workflow, the exit codes for --continue-on-error, --strict-exit and --fail-on, and JSON results as a build artifact.';
+  'Run API tests in CI with one binary: a GitHub Actions workflow, exit codes for --strict-exit and --fail-on, and JSON results as a build artifact.';
 
 /** The CLI version the workflow pins. Bump it with a release; the test keeps it semver-shaped. */
 export const PINNED_CLI_VERSION = '2.14.0';

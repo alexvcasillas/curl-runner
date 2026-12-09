@@ -17,6 +17,8 @@ export interface FeatureData {
   title: string;
   /** Page <title> (without the site suffix) when it should differ from the sidebar `title`. */
   seoTitle?: string;
+  /** Search snippet when `description` (the page lead) is over 160 characters. */
+  metaDescription?: string;
   /** H1: the benefit, as a sentence. */
   headline: string;
   description: string;
@@ -59,6 +61,8 @@ const FEATURES: FeatureData[] = [
     slug: 'parallel-execution',
     title: 'Parallel Execution',
     headline: 'Run the whole suite at once, not one request at a time.',
+    metaDescription:
+      'Run every request in a YAML file at once on one libcurl multi handle. Cap concurrency for rate limits and keep going past failures.',
     description:
       'Switch a file to parallel execution and every request goes out together on one libcurl multi handle. Cap concurrency to stay inside rate limits, and keep going past failures so one broken endpoint never hides the rest.',
     example: {
@@ -123,6 +127,8 @@ requests:
     slug: 'response-validation',
     title: 'Response Validation',
     headline: 'Assert on what the API actually returned.',
+    metaDescription:
+      'Check status, headers, body fields and response time. Match exact values, regex, numeric ranges, allowed values, or that a field exists.',
     description:
       'Describe the response you expect — status, headers, body fields and response time — and curl-runner checks every one. Match exact values, regex patterns, numeric ranges, a list of allowed values, or just that a field exists.',
     example: {
@@ -289,6 +295,8 @@ request:
     slug: 'watch-mode',
     title: 'Watch Mode',
     headline: 'Save the file, see the result.',
+    metaDescription:
+      'Re-run your API requests every time a YAML file changes. Edits are debounced, the screen clears between runs, and failures never stop the watcher.',
     description:
       'Watch mode runs your requests, then runs them again every time a watched YAML file changes. Edits are debounced, the screen is cleared between runs, and a failing run never stops the watcher.',
     example: {
@@ -337,6 +345,8 @@ requests:
     slug: 'ci-integration',
     title: 'CI Integration',
     headline: 'Exit codes your pipeline can trust.',
+    metaDescription:
+      'One binary that exits non-zero when requests fail. Fail on any error, more than N or a percentage, and save JSON results for the build.',
     description:
       'curl-runner is one binary that exits non-zero when requests fail. Decide how strict to be — any failure, more than N, or more than a percentage — and save the results as JSON for the build to keep.',
     example: {
@@ -482,6 +492,7 @@ requests:
     slug: 'response-storage',
     title: 'Response Storage',
     headline: 'Use one response in the next request.',
+    metaDescription: `Store a body field, header or status from one response and use it later as \${store.name}. Log in once and reuse the token in one file.`,
     description: `Store values from a response — a body field, a header, the status — and reference them later as \${store.name}. Chain create-then-read, log in once and reuse the token, all in one file.`,
     example: {
       filename: 'signup.yaml',
@@ -539,6 +550,8 @@ requests:
     slug: 'conditional-execution',
     title: 'Conditional Execution',
     headline: 'Run a request only when it makes sense.',
+    metaDescription:
+      'Add when: to a request so it runs only if a condition on stored values holds. Combine checks with all and any; skips report the reason.',
     description:
       'Add when: to a request and it runs only if the condition holds against values stored earlier. Write a one-line expression, or combine checks with all and any. Skipped requests are reported with the reason.',
     example: {
@@ -602,6 +615,8 @@ requests:
     slug: 'performance-profiling',
     title: 'Performance Profiling',
     headline: 'Latency percentiles from the YAML you already have.',
+    metaDescription:
+      'Send a request many times and get min, max, mean, median, p95, p99 and standard deviation. Skip warmup runs, add concurrency, export timings.',
     description:
       'Profile mode sends each request many times and reports min, max, mean, median, p95, p99 and standard deviation. Exclude warmup runs, add concurrency, and export the raw timings.',
     example: {
@@ -648,6 +663,8 @@ requests:
     slug: 'response-diffing',
     title: 'Response Diffing',
     headline: 'See what changed between two runs.',
+    metaDescription:
+      'Save a run as a baseline, then diff later runs or another environment against it. Added, removed and changed fields, as text, JSON or Markdown.',
     description:
       'Save a run as a labelled baseline, then compare later runs — or another environment — against it. curl-runner reports every added, removed and changed field, in the terminal, as JSON or as Markdown.',
     example: {
@@ -701,6 +718,8 @@ requests:
     slug: 'snapshots',
     title: 'Snapshots',
     headline: 'Catch every change to a response.',
+    metaDescription:
+      'The first run saves each response to a snapshot file; later runs compare against it. Review intended changes, update the snapshot, commit it.',
     description:
       'The first run saves the response to a snapshot file next to your tests; every later run compares against it. Review intentional changes, update the snapshot and commit it with your code.',
     example: {
@@ -847,6 +866,8 @@ requests:
     slug: 'connection-pooling',
     title: 'Connection Pooling',
     headline: 'Reuse connections across parallel requests.',
+    metaDescription:
+      'Parallel requests share connections per host. The pool caps connections, forces HTTP/2 and sets keepalive and connect timeouts.',
     description:
       'With pooling on, parallel requests share connections to the same host instead of each opening its own, and the pool caps connections per host, forces HTTP/2 and applies keepalive and connect timeouts. Multiplexing is always on in parallel runs.',
     example: {
@@ -904,6 +925,8 @@ requests:
     slug: 'yaml-wizard',
     title: 'YAML Wizard',
     headline: 'Answer a few questions, get a working test.',
+    metaDescription:
+      'curl-runner init asks for a URL, method and name and writes the YAML. The full wizard adds headers, body, auth, retries and validation.',
     description:
       'curl-runner init asks for a URL, a method and a name and writes the file. The full wizard walks through headers, body, auth, retries and validation, starting from a template if you like — then offers to run it.',
     example: {
@@ -948,6 +971,8 @@ request:
     slug: 'validate',
     title: 'YAML Validation',
     headline: 'Catch the typo before the run.',
+    metaDescription:
+      'Check every YAML file against the schema: unknown keys with suggestions, invalid values, risky settings. --fix repairs, --strict fails on warnings.',
     description:
       'curl-runner validate checks every file against the schema: unknown keys with suggestions, invalid values, risky settings. --fix repairs what it safely can, and --strict turns warnings into failures.',
     example: {
@@ -1163,6 +1188,8 @@ request:
     slug: 'env-files',
     title: 'Environment Files',
     headline: 'Keep secrets in .env, out of your YAML.',
+    metaDescription:
+      'Load .env, .env.local and per-environment files with --env <name>. Values become variables, and SECRET_* values are redacted from output.',
     description:
       'curl-runner loads .env and .env.local, plus .env.<name> and .env.<name>.local when you pass --env <name>. Values become variables, and anything named SECRET_* is redacted from output.',
     example: {
@@ -1210,8 +1237,10 @@ request:
   {
     slug: 'studio',
     title: 'Studio',
-    seoTitle: 'curl-runner studio: a macOS app for YAML API tests (preview)',
+    seoTitle: 'curl-runner studio: a macOS app for API tests',
     headline: 'Edit, run and debug suites in a native app.',
+    metaDescription:
+      'A macOS app for your YAML request files. Edit with live validation, run one request or a collection, and read every check, retry and timing.',
     description:
       'A macOS app for the request files you already have. Edit YAML with live validation, run one request or a whole collection, and read every check, retry and timing.',
     example: {
