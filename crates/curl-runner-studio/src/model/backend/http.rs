@@ -710,13 +710,7 @@ mod live;
 #[cfg(test)]
 mod tests;
 
-/// `rates/get.yaml` on every OS: the server's form of a path.
-fn wire_path(rel: &std::path::Path) -> String {
-    rel.components()
-        .map(|c| c.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/")
-}
+use super::wire_path;
 
 /// The request for `local` and `deleted`, and each local text by wire path
 /// (the conflicts' "mine"). Texts go only for files changed since their

@@ -905,14 +905,33 @@ pub struct SyncScan {
     /// Tracked files found but not read (permissions, not UTF-8, I/O, a
     /// link out): still there, never deletions.
     pub unreadable: Vec<PathBuf>,
+    /// Tracked files the server would refuse (a name it can't store, a NUL
+    /// byte): they stay local, so one bad file doesn't stop every sync.
+    pub refused: Vec<PathBuf>,
     /// The root itself could be listed; if not, nothing else is trusted.
     pub root_ok: bool,
 }
 
+impl SyncScan {
+    /// Files that are there but never synced: [`Self::too_big`] and
+    /// [`Self::refused`]. The server's copy of one never overwrites it.
+    pub fn kept_local(&self) -> impl Iterator<Item = &PathBuf> {
+        self.too_big.iter().chain(&self.refused)
+    }
+}
+
+/// `rates/get.yaml` on every OS: the server's form of a path.
+pub(crate) fn wire_path(rel: &Path) -> String {
+    rel.components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 /// The collection at `root`'s YAML files, as synced: request files and
 /// `curl-runner.yaml`, no hidden paths (so no `.env*`, nothing in `.git`),
-/// nothing that resolves outside `root` (a symlink out) and nothing over
-/// [`MAX_SYNC_BYTES`].
+/// nothing that resolves outside `root` (a symlink out), nothing over
+/// [`MAX_SYNC_BYTES`] and nothing the server refuses.
 pub fn scan_sync_files(root: &Path) -> SyncScan {
     let mut scan = SyncScan {
         root_ok: std::fs::read_dir(root).is_ok(),
@@ -947,11 +966,17 @@ pub fn scan_sync_files(root: &Path) -> SyncScan {
             scan.unreadable.push(rel);
             continue;
         }
+        if curl_runner_cloud_proto::validate_path(&wire_path(&rel)).is_err() {
+            scan.refused.push(rel);
+            continue;
+        }
         if meta.len() > MAX_SYNC_BYTES {
             scan.too_big.push(rel);
             continue;
         }
         match std::fs::read_to_string(&path) {
+            // The server stores text without NUL.
+            Ok(text) if text.contains('\0') => scan.refused.push(rel),
             Ok(text) => scan.files.push(SyncFile::new(rel, text)),
             Err(_) => scan.unreadable.push(rel),
         }
@@ -1384,6 +1409,33 @@ mod tests {
             assert_eq!(scan.unreadable, [PathBuf::from("link.yaml")], "a link out");
         }
         assert!(scan.root_ok);
+    }
+
+    #[test]
+    fn files_the_server_refuses_stay_local() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        std::fs::write(root.join("ok.yaml"), "a: 1\n").unwrap();
+        std::fs::write(root.join("nul.yaml"), "a: \"x\0y\"\n").unwrap();
+        if cfg!(unix) {
+            // Names macOS and Linux allow but the server (and Windows) don't.
+            std::fs::write(root.join("a:b.yaml"), "a: 1\n").unwrap();
+            std::fs::write(root.join("con.yaml"), "a: 1\n").unwrap();
+            std::fs::create_dir(root.join("dir ")).unwrap();
+            std::fs::write(root.join("dir ").join("x.yaml"), "a: 1\n").unwrap();
+        }
+        let scan = scan_sync_files(root);
+        let rels: Vec<_> = scan.files.iter().map(|f| f.rel.clone()).collect();
+        assert_eq!(rels, [PathBuf::from("ok.yaml")]);
+        let mut refused = scan.refused.clone();
+        refused.sort();
+        let mut want = vec![PathBuf::from("nul.yaml")];
+        if cfg!(unix) {
+            want.extend(["a:b.yaml", "con.yaml", "dir /x.yaml"].map(PathBuf::from));
+        }
+        want.sort();
+        assert_eq!(refused, want);
+        assert_eq!(scan.kept_local().count(), want.len());
     }
 
     #[test]
