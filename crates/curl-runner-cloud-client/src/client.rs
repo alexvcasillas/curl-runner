@@ -67,6 +67,21 @@ impl std::fmt::Debug for Verified {
     }
 }
 
+/// `/v1/shared/{token}{rest}`. A token that isn't URL-safe never reaches
+/// the server (it would change the path); it answers like an unknown link.
+fn shared_path(token: &str, rest: &str) -> Result<String, CloudError> {
+    if !crate::link::valid_token(token) {
+        return Err(CloudError::Api(
+            ErrorBody {
+                error: ErrorCode::NotFound,
+                message: "This share link isn't valid.".into(),
+            },
+            404,
+        ));
+    }
+    Ok(format!("/v1/shared/{token}{rest}"))
+}
+
 /// Where a collection's versions are published.
 pub fn versions_path(team: &str, collection: &str) -> String {
     format!("/v1/teams/{team}/collections/{collection}/versions")
@@ -370,12 +385,12 @@ impl Client {
 
     /// A shared collection's card. `token` is a validated share token.
     pub fn shared_info(&self, token: &str) -> Result<SharedInfo, CloudError> {
-        self.json("GET", &format!("/v1/shared/{token}"), None::<&()>)
+        self.json("GET", &shared_path(token, "")?, None::<&()>)
     }
 
     /// The files and inputs of a shared collection's current version.
     pub fn snapshot(&self, token: &str) -> Result<Snapshot, CloudError> {
-        self.json("GET", &format!("/v1/shared/{token}/snapshot"), None::<&()>)
+        self.json("GET", &shared_path(token, "/snapshot")?, None::<&()>)
     }
 
     /// A team's collections. `team` is a validated slug.
@@ -532,11 +547,7 @@ impl Client {
 
     /// The current version number and content hash, without the files.
     pub fn latest(&self, token: &str) -> Result<Latest, CloudError> {
-        self.json(
-            "GET",
-            &format!("/v1/shared/{token}/versions/latest"),
-            None::<&()>,
-        )
+        self.json("GET", &shared_path(token, "/versions/latest")?, None::<&()>)
     }
 }
 
@@ -711,6 +722,33 @@ mod tests {
                 hash: "abc".into()
             }
         );
+    }
+
+    #[test]
+    fn malformed_tokens_never_reach_the_server() {
+        let srv = TestServer::with_handler(|r| panic!("sent {}", r.url));
+        let c = Client::new(&srv.base_url, None);
+        for bad in [
+            "",
+            "../me",
+            "a/b",
+            "tok?x=1",
+            "tok#x",
+            "t%2Fx",
+            "t k",
+            &"a".repeat(257),
+        ] {
+            for err in [
+                c.shared_info(bad).err(),
+                c.snapshot(bad).err(),
+                c.latest(bad).err(),
+            ] {
+                match err {
+                    Some(CloudError::Api(b, 404)) => assert_eq!(b.error, ErrorCode::NotFound),
+                    other => panic!("{bad:?}: {other:?}"),
+                }
+            }
+        }
     }
 
     #[test]
