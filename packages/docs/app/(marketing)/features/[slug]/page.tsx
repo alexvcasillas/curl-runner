@@ -278,6 +278,30 @@ export default async function FeaturePage({ params }: FeaturePageProps) {
               </ol>
             </section>
 
+            {feature.related ? (
+              <section aria-labelledby="related-heading">
+                <h2
+                  id="related-heading"
+                  className="mt-20 mb-6 text-[28px] font-bold tracking-[-0.025em] text-fg"
+                >
+                  Related guides
+                </h2>
+                <ul className="m-0 flex list-none flex-col border-t border-hairline p-0">
+                  {feature.related.map((link) => (
+                    <li key={link.href} className="border-b border-hairline py-[18px]">
+                      <Link
+                        href={link.href}
+                        className="text-base font-semibold text-fg underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-brand"
+                      >
+                        {link.title}
+                      </Link>
+                      <span className="ml-3 text-[15px] text-fg-secondary">{link.description}</span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ) : null}
+
             {prev || next ? (
               <nav aria-label="More features" className="mt-20 flex flex-wrap gap-4">
                 {prev ? <NeighbourCard feature={prev} direction="prev" /> : null}

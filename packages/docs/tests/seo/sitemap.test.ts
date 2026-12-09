@@ -30,6 +30,7 @@ describe('sitemap', () => {
   it('lists the marketing routes', () => {
     for (const path of [
       '',
+      '/features',
       '/alternatives',
       '/alternatives/postman',
       '/alternatives/insomnia',
