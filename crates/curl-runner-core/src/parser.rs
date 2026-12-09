@@ -583,6 +583,7 @@ mod tests {
     /// Integers beyond 2^53 are JS numbers: they go on the wire with the
     /// digits `Number.prototype.toString` prints (what `JSON.stringify` of
     /// the `Bun.YAML.parse` result sends), never in float notation.
+    #[cfg(feature = "transport")]
     #[test]
     fn big_integers_serialize_like_js() {
         let y = "request:\n  url: u\n  body:\n    id: 1234567890123456789\n    a: 9007199254740993\n    n: -1234567890123456789\n    b: 1e21\n    c: 100000000000000000000\n    d: 18446744073709551615\n    e: 0xFFFFFFFFFFFFFFFF\n";

@@ -28,6 +28,8 @@
       "!**/next-env.d.ts",
       "!packages/cli/build",
       "!packages/docs/.source",
+      "!packages/docs/lib/converters/wasm.js",
+      "!packages/docs/lib/converters/wasm.d.ts",
       "!packages/docs/app/globals.css",
       "!packages/cloud/app/globals.css",
       "!.claude/settings.local.json"

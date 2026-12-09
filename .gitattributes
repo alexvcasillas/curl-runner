@@ -5,3 +5,7 @@
 # Auto-resolve CHANGELOG conflicts by keeping lines from both branches
 packages/cli/CHANGELOG.md merge=union
 packages/docs/CHANGELOG.md merge=union
+# Built by scripts/build-converters.sh
+packages/docs/lib/converters/wasm.js linguist-generated=true
+packages/docs/lib/converters/wasm.d.ts linguist-generated=true
+packages/docs/public/converters/converters.wasm binary linguist-generated=true

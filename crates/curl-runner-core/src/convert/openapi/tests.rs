@@ -2216,6 +2216,7 @@ mod convert {
         assert_eq!(loaded["OTHER_BASE_URL"], "https://other.example.com");
     }
 
+    #[cfg(feature = "transport")]
     #[test]
     fn dry_run_sends_one_authorization_and_one_cookie() {
         let spec = json!({

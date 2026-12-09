@@ -210,3 +210,72 @@ fn env_comments_and_values_stay_on_one_line() {
         "Made A one line in .env. Its value held a control character or a line separator."
     );
 }
+
+fn env_import(variables: Vec<ImportedVar>) -> Import {
+    Import {
+        name: "Pet  Store".into(),
+        source: "Postman".into(),
+        files: Vec::new(),
+        variables,
+        env_comments: vec![("BASE".into(), "The API's base URL".into())],
+        readme: None,
+        report: ImportReport::default(),
+    }
+}
+
+fn var(name: &str, value: &str, secret: bool) -> ImportedVar {
+    ImportedVar {
+        name: name.into(),
+        value: value.into(),
+        secret,
+    }
+}
+
+#[test]
+fn render_env_writes_a_new_file_with_header_notes_and_secret_placeholders() {
+    let import = env_import(vec![
+        var("BASE", "https://api.example.com", false),
+        var("TOKEN", "s3cret", true),
+    ]);
+    let env = render_env("", &import, &|_| "set it in .env.local".into());
+    assert_eq!(
+        env.text,
+        "# Imported from Postman: Pet Store\n\
+         # The API's base URL\n\
+         BASE=https://api.example.com\n\
+         # TOKEN is a secret: set it in .env.local\n\
+         # TOKEN=\n"
+    );
+    assert!(!env.text.contains("s3cret"));
+    assert!(env.kept.is_empty() && env.cleaned.is_empty());
+}
+
+#[test]
+fn render_env_skips_present_keys_and_reports_changed_values() {
+    let import = env_import(vec![
+        var("BASE", "https://new.example.com", false),
+        var("TOKEN", "x", true),
+    ]);
+    let env = render_env("BASE=https://old.example.com\n# TOKEN=", &import, &|_| {
+        String::new()
+    });
+    assert_eq!(env.text, "");
+    assert_eq!(env.kept, vec!["BASE".to_string()]);
+}
+
+#[test]
+fn render_env_starts_on_a_new_line_after_an_unterminated_file() {
+    let import = env_import(vec![var("NEW", "1", false)]);
+    let env = render_env("OLD=1", &import, &|_| String::new());
+    assert!(env.text.starts_with("\n# Imported from Postman"));
+}
+
+#[test]
+fn render_env_keeps_a_multiline_value_on_one_line() {
+    let import = env_import(vec![var("MULTI", "a\nb", false)]);
+    let env = render_env("", &import, &|_| String::new());
+    assert_eq!(
+        env.text.lines().filter(|l| l.starts_with("MULTI=")).count(),
+        1
+    );
+}

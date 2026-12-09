@@ -18,6 +18,7 @@ const COLUMNS: { title: string; links: { label: string; href: string }[] }[] = [
     links: [
       { label: 'Docs', href: '/docs' },
       { label: 'Alternatives', href: '/alternatives' },
+      { label: 'Free converters', href: '/tools' },
       { label: 'Tools database', href: '/tools-database' },
     ],
   },
