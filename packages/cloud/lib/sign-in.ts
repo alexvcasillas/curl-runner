@@ -30,13 +30,39 @@ export function first(value: string | string[] | undefined): string | undefined 
   return Array.isArray(value) ? value[0] : value;
 }
 
-/** Where to go once signed in: the hand-off page for the CLI and the studio, else a safe `return_to`. */
+/**
+ * The studio's sign-in `state`: 32 lowercase hex digits. The studio sends it with
+ * `/sign-in?client=studio&state=…` and only accepts a callback that echoes it back,
+ * so a link on another site can't sign the studio in to someone else's account.
+ */
+export function studioState(value: unknown): string | null {
+  return typeof value === 'string' && /^[0-9a-f]{32}$/.test(value) ? value : null;
+}
+
+/** The studio hand-off page, carrying the sign-in's `state` when it has one. */
+export function studioPath(state: unknown): string {
+  const s = studioState(state);
+  return s ? `${STUDIO_PATH}?state=${s}` : STUDIO_PATH;
+}
+
+/** The `state` in a `return_to` that points at the studio hand-off page. */
+function stateIn(returnTo: unknown): string | null {
+  if (typeof returnTo !== 'string' || !returnTo.startsWith(`${STUDIO_PATH}?`)) {
+    return null;
+  }
+  return studioState(new URLSearchParams(returnTo.slice(STUDIO_PATH.length + 1)).get('state'));
+}
+
+/**
+ * Where to go once signed in: the hand-off page for the CLI and the studio (keeping
+ * the studio's `state`), else a safe `return_to`.
+ */
 export function destination(returnTo: unknown, client: SignInClient): string {
   if (client === 'device') {
     return DEVICE_PATH;
   }
   if (client === 'studio') {
-    return STUDIO_PATH;
+    return studioPath(stateIn(returnTo));
   }
   return safeReturnTo(typeof returnTo === 'string' ? returnTo : null);
 }

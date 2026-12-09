@@ -9,8 +9,11 @@ import { Notice } from '@/components/Notice';
 import { external } from '@/lib/routes';
 import { mintStudioLink } from '../handoff';
 
-/** The studio hand-off: a button first. The click mints the code and opens the app. */
-export function StudioHandoff({ email }: { email: string }) {
+/**
+ * The studio hand-off: a button first. The click mints the code and opens the app,
+ * echoing the `state` the studio started its sign-in with.
+ */
+export function StudioHandoff({ email, state }: { email: string; state: string | null }) {
   const [opened, setOpened] = useState<{ code: string; url: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, run] = useTransition();
@@ -18,7 +21,7 @@ export function StudioHandoff({ email }: { email: string }) {
   function open() {
     setError(null);
     run(async () => {
-      const r = await mintStudioLink();
+      const r = await mintStudioLink(state);
       if (r.ok) {
         setOpened({ code: r.code, url: r.url });
         window.location.href = r.url;

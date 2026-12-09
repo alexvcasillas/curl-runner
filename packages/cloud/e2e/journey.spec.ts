@@ -218,3 +218,45 @@ test('sign in, create a team, publish, share, and open the link', async ({ page,
   await page.getByRole('alertdialog').getByRole('button', { name: 'Remove override' }).click();
   await expect(page.getByText('Effective plan: Free')).toBeVisible();
 });
+
+test('studio sign-in carries its state to the curl-runner:// link, and the code redeems', async ({
+  page,
+}) => {
+  const email = `e2e-studio-${Date.now()}@example.com`;
+  const state = '0123456789abcdef0123456789abcdef';
+  // The studio opens this page with the state it will check on the callback.
+  await page.goto(`/sign-in?client=studio&state=${state}`);
+  await expect(page.getByText('Signing in for the curl-runner studio.')).toBeVisible();
+  await page.getByLabel('Email').fill(email);
+  await page.getByRole('button', { name: 'Email me a code' }).click();
+  await expect(page.getByRole('heading', { name: 'Check your email' })).toBeVisible();
+  const code = await signInCode(email);
+  await page.getByLabel('Digit 1 of 6').fill(code);
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`/sign-in/studio\\?state=${state}$`));
+
+  // Don't let the browser try the custom scheme; read the link instead.
+  await page.evaluate(() => {
+    window.addEventListener('beforeunload', (e) => e.preventDefault());
+  });
+  await page.getByRole('button', { name: 'Open curl-runner studio' }).click();
+  const link = page.getByRole('link', { name: 'Open curl-runner studio' });
+  await expect(link).toBeVisible();
+  const href = new URL((await link.getAttribute('href')) ?? '');
+  expect(href.protocol).toBe('curl-runner:');
+  expect(href.searchParams.get('state')).toBe(state);
+  expect(href.searchParams.get('server')).toBe(API_URL);
+
+  // The code in the link signs the studio in, once.
+  const handoff = href.searchParams.get('code') ?? '';
+  const redeem = () =>
+    fetch(`${API_URL}/v1/auth/handoff/redeem`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code: handoff }),
+    });
+  const first = await redeem();
+  expect(first.status).toBe(200);
+  expect((await first.json()).user.email).toBe(email);
+  expect((await redeem()).ok).toBe(false);
+});

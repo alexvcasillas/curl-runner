@@ -62,10 +62,13 @@ fn own(url: &str) -> Server {
     Server::SelfHosted { url: url.into() }
 }
 
-fn callback(server: &str) -> AuthCallback {
+/// The dashboard's callback for the sign-in `started` (its page URL), which
+/// echoes the page's `state`.
+fn callback(server: &str, started: &str) -> AuthCallback {
     AuthCallback {
         server: server.into(),
         code: "crh_abc".into(),
+        state: crate::model::backend::testing::state_of(started),
     }
 }
 
@@ -88,7 +91,17 @@ fn sign_in_url_comes_from_the_dashboard() {
     let (srv, _) = server(200);
     let (b, _) = backend(None);
     let url = block_on(b.sign_in_url(&own(&srv.base_url))).unwrap();
-    assert_eq!(url, "https://app.example.test/sign-in?client=studio");
+    let state = crate::model::backend::testing::state_of(&url).expect("a state");
+    assert_eq!(
+        url,
+        format!("https://app.example.test/sign-in?client=studio&state={state}")
+    );
+    // Each sign-in gets its own.
+    let again = block_on(b.sign_in_url(&own(&srv.base_url))).unwrap();
+    assert_ne!(
+        crate::model::backend::testing::state_of(&again),
+        Some(state)
+    );
 }
 
 #[test]
@@ -101,7 +114,7 @@ fn sign_in_url_needs_an_app_url() {
         BackendError::Invalid("This server has no sign-in page.".into())
     );
     // Nothing pending: its callback is foreign.
-    let err = block_on(b.complete_sign_in(&callback(&srv.base_url))).unwrap_err();
+    let err = block_on(b.complete_sign_in(&callback(&srv.base_url, ""))).unwrap_err();
     assert_eq!(err, BackendError::Invalid(FOREIGN_CALLBACK.into()));
 }
 
@@ -120,7 +133,7 @@ fn sign_in_url_refuses_plain_http_off_loopback() {
 fn callback_without_a_started_sign_in_sends_nothing() {
     let (srv, log) = server(200);
     let (b, sessions) = backend(None);
-    let err = block_on(b.complete_sign_in(&callback(&srv.base_url))).unwrap_err();
+    let err = block_on(b.complete_sign_in(&callback(&srv.base_url, ""))).unwrap_err();
     assert_eq!(err, BackendError::Invalid(FOREIGN_CALLBACK.into()));
     assert!(log.lock().unwrap().is_empty());
     assert_eq!(sessions.get(&srv.base_url).unwrap(), None);
@@ -131,9 +144,10 @@ fn complete_sign_in_stores_session_and_account() {
     let d = tempfile::tempdir().unwrap();
     let (srv, _) = server(200);
     let (b, sessions) = backend(Some(d.path()));
-    block_on(b.sign_in_url(&own(&srv.base_url))).unwrap();
+    let started = block_on(b.sign_in_url(&own(&srv.base_url))).unwrap();
     // The dashboard's callback carries the server with a trailing slash.
-    let account = block_on(b.complete_sign_in(&callback(&format!("{}/", srv.base_url)))).unwrap();
+    let account =
+        block_on(b.complete_sign_in(&callback(&format!("{}/", srv.base_url), &started))).unwrap();
     assert_eq!(account.email, "ada@example.test");
     assert_eq!(account.name, "Ada");
     assert_eq!(
@@ -148,7 +162,7 @@ fn complete_sign_in_stores_session_and_account() {
         "{text}"
     );
     // The pending sign-in is used up.
-    let again = block_on(b.complete_sign_in(&callback(&srv.base_url))).unwrap_err();
+    let again = block_on(b.complete_sign_in(&callback(&srv.base_url, &started))).unwrap_err();
     assert_eq!(again, BackendError::Invalid(FOREIGN_CALLBACK.into()));
     // A new HttpBackend on the same state still knows who is signed in.
     let (b2, _) = backend(Some(d.path()));
@@ -165,8 +179,8 @@ fn the_account_is_the_current_servers() {
     block_on(b.set_server(own(&srv.base_url))).unwrap();
     assert_eq!(b.server(), own(&srv.base_url));
     assert_eq!(b.account(), None);
-    block_on(b.sign_in_url(&own(&srv.base_url))).unwrap();
-    let a = block_on(b.complete_sign_in(&callback(&srv.base_url))).unwrap();
+    let started = block_on(b.sign_in_url(&own(&srv.base_url))).unwrap();
+    let a = block_on(b.complete_sign_in(&callback(&srv.base_url, &started))).unwrap();
     assert_eq!(b.account(), Some(a));
     block_on(b.set_server(Server::Cloud)).unwrap();
     assert_eq!(b.account(), None);
@@ -189,8 +203,8 @@ fn unauthorized_drops_only_that_servers_session() {
     let (c, log_c) = server(200);
     let (b, sessions) = backend(Some(d.path()));
     for srv in [&a, &c] {
-        block_on(b.sign_in_url(&own(&srv.base_url))).unwrap();
-        block_on(b.complete_sign_in(&callback(&srv.base_url))).unwrap();
+        let started = block_on(b.sign_in_url(&own(&srv.base_url))).unwrap();
+        block_on(b.complete_sign_in(&callback(&srv.base_url, &started))).unwrap();
     }
     assert_eq!(sessions.servers().len(), 2);
     let err = block_on(b.refresh_account(&a.base_url)).unwrap_err();
@@ -219,8 +233,8 @@ fn sign_in_asks_for_teams_and_caches_them() {
     let d = tempfile::tempdir().unwrap();
     let (srv, log) = server(200);
     let (b, sessions) = backend(Some(d.path()));
-    block_on(b.sign_in_url(&own(&srv.base_url))).unwrap();
-    let acct = block_on(b.complete_sign_in(&callback(&srv.base_url))).unwrap();
+    let started = block_on(b.sign_in_url(&own(&srv.base_url))).unwrap();
+    let acct = block_on(b.complete_sign_in(&callback(&srv.base_url, &started))).unwrap();
     assert_eq!(acct.teams, [acme()]);
     assert!(log.lock().unwrap().iter().any(|(m, p, auth)| m == "GET"
         && p == "/v1/me"
@@ -234,8 +248,8 @@ fn sign_in_asks_for_teams_and_caches_them() {
 fn sign_in_without_teams_when_me_fails() {
     let (srv, _) = server(500);
     let (b, sessions) = backend(None);
-    block_on(b.sign_in_url(&own(&srv.base_url))).unwrap();
-    let acct = block_on(b.complete_sign_in(&callback(&srv.base_url))).unwrap();
+    let started = block_on(b.sign_in_url(&own(&srv.base_url))).unwrap();
+    let acct = block_on(b.complete_sign_in(&callback(&srv.base_url, &started))).unwrap();
     assert_eq!(
         (acct.email.as_str(), acct.teams.len()),
         ("ada@example.test", 0)
@@ -317,8 +331,8 @@ fn sign_out_forgets_session_when_offline() {
 fn sign_out_tells_the_server_with_the_session() {
     let (srv, log) = server(200);
     let (b, sessions) = backend(None);
-    block_on(b.sign_in_url(&own(&srv.base_url))).unwrap();
-    block_on(b.complete_sign_in(&callback(&srv.base_url))).unwrap();
+    let started = block_on(b.sign_in_url(&own(&srv.base_url))).unwrap();
+    block_on(b.complete_sign_in(&callback(&srv.base_url, &started))).unwrap();
     block_on(b.sign_out(&format!("{}/", srv.base_url))).unwrap();
     assert_eq!(sessions.get(&srv.base_url).unwrap(), None);
     let log = log.lock().unwrap();
@@ -396,8 +410,8 @@ fn a_failed_redeem_keeps_the_existing_session() {
     });
     let (b, sessions) = backend(None);
     sessions.set(&srv.base_url, "crs_old").unwrap();
-    block_on(b.sign_in_url(&own(&srv.base_url))).unwrap();
-    let err = block_on(b.complete_sign_in(&callback(&srv.base_url))).unwrap_err();
+    let started = block_on(b.sign_in_url(&own(&srv.base_url))).unwrap();
+    let err = block_on(b.complete_sign_in(&callback(&srv.base_url, &started))).unwrap_err();
     assert_eq!(err, BackendError::Unauthorized);
     assert_eq!(
         sessions.get(&srv.base_url).unwrap().as_deref(),
@@ -409,8 +423,8 @@ fn a_failed_redeem_keeps_the_existing_session() {
 fn http_accounts_carry_no_provider() {
     let (srv, _) = server(200);
     let (b, _) = backend(None);
-    block_on(b.sign_in_url(&own(&srv.base_url))).unwrap();
-    let a = block_on(b.complete_sign_in(&callback(&srv.base_url))).unwrap();
+    let started = block_on(b.sign_in_url(&own(&srv.base_url))).unwrap();
+    let a = block_on(b.complete_sign_in(&callback(&srv.base_url, &started))).unwrap();
     assert_eq!(a.provider, None);
 }
 
@@ -725,14 +739,17 @@ fn sign_in_url_refuses_a_dashboard_off_https() {
         let err = block_on(b.sign_in_url(&own(&srv.base_url))).unwrap_err();
         assert_eq!(err, BackendError::Invalid(check.into()), "{app}");
         // Nothing pending: no callback for it is redeemed.
-        let err = block_on(b.complete_sign_in(&callback(&srv.base_url))).unwrap_err();
+        let err = block_on(b.complete_sign_in(&callback(&srv.base_url, ""))).unwrap_err();
         assert_eq!(err, BackendError::Invalid(FOREIGN_CALLBACK.into()), "{app}");
     }
     // A dashboard on loopback http is fine (a local server).
     let srv = info_server("http://127.0.0.1:3000");
     let (b, _) = backend(None);
     let url = block_on(b.sign_in_url(&own(&srv.base_url))).unwrap();
-    assert_eq!(url, "http://127.0.0.1:3000/sign-in?client=studio");
+    assert!(
+        url.starts_with("http://127.0.0.1:3000/sign-in?client=studio&state="),
+        "{url}"
+    );
 }
 
 #[test]
@@ -755,8 +772,8 @@ fn a_refused_session_lapses_until_signed_in_again() {
     let (srv, _) = server(401);
     let (b, _) = backend(None);
     block_on(b.set_server(own(&srv.base_url))).unwrap();
-    block_on(b.sign_in_url(&own(&srv.base_url))).unwrap();
-    let a = block_on(b.complete_sign_in(&callback(&srv.base_url))).unwrap();
+    let started = block_on(b.sign_in_url(&own(&srv.base_url))).unwrap();
+    let a = block_on(b.complete_sign_in(&callback(&srv.base_url, &started))).unwrap();
     assert_eq!(b.lapsed(), None);
     let err = block_on(b.refresh_account(&srv.base_url)).unwrap_err();
     assert_eq!(err, BackendError::SignedOut);
@@ -764,8 +781,8 @@ fn a_refused_session_lapses_until_signed_in_again() {
     assert_eq!(b.lapsed(), Some(a.clone()), "shown as expired");
     assert!(b.accounts().is_empty());
     // Signing in again clears it.
-    block_on(b.sign_in_url(&own(&srv.base_url))).unwrap();
-    block_on(b.complete_sign_in(&callback(&srv.base_url))).unwrap();
+    let started = block_on(b.sign_in_url(&own(&srv.base_url))).unwrap();
+    block_on(b.complete_sign_in(&callback(&srv.base_url, &started))).unwrap();
     assert_eq!(b.lapsed(), None);
     // So does signing out after another refusal.
     block_on(b.refresh_account(&srv.base_url)).unwrap_err();
@@ -780,8 +797,8 @@ fn a_refused_session_elsewhere_lapses_only_there() {
     let (c, _) = server(200);
     let (b, _) = backend(None);
     for srv in [&a, &c] {
-        block_on(b.sign_in_url(&own(&srv.base_url))).unwrap();
-        block_on(b.complete_sign_in(&callback(&srv.base_url))).unwrap();
+        let started = block_on(b.sign_in_url(&own(&srv.base_url))).unwrap();
+        block_on(b.complete_sign_in(&callback(&srv.base_url, &started))).unwrap();
     }
     block_on(b.set_server(own(&c.base_url))).unwrap();
     block_on(b.refresh_account(&a.base_url)).unwrap_err();

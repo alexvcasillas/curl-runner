@@ -665,9 +665,9 @@ impl Backend for MockBackend {
         let started = self.call(false, |s| online(s));
         Box::pin(async move {
             started.await?;
-            self.pending.start(&url);
+            let state = self.pending.start(&url);
             Ok(format!(
-                "curl-runner://auth/callback?code={}&server={url}",
+                "curl-runner://auth/callback?code={}&server={url}&state={state}",
                 fixtures::MOCK_CODE
             ))
         })
