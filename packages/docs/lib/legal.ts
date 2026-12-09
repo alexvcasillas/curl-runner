@@ -12,6 +12,6 @@ export const PROCESSORS: { name: string; purpose: string }[] = [
   { name: 'Amazon SES', purpose: 'Sends Cloud emails: sign-in codes, invites and billing notices' },
   { name: 'GitHub', purpose: 'Sign-in with GitHub, if you use it' },
   { name: 'Google', purpose: 'Sign-in with Google, if you use it' },
-  { name: 'Vercel', purpose: 'Hosts this website and its cookieless page statistics' },
+  { name: 'Vercel', purpose: 'Hosts this website' },
   { name: 'Supapulse', purpose: 'Cookieless page statistics for this website' },
 ];
