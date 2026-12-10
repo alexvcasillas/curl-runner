@@ -533,11 +533,28 @@ fn log_line(client: &str, tool: &str, args: &Value) -> String {
         .iter()
         .find_map(|k| args.get(*k).and_then(Value::as_str))
         .unwrap_or("");
-    let mut line = format!("mcp: {client} {tool} {target}");
-    // One call, one line: no client or argument breaks it.
-    line.retain(|c| !c.is_control());
+    let mut line = format!("mcp: {} {tool} {}", one_line(client), one_line(target));
     line.truncate(line.trim_end().len());
     line
+}
+
+/// The longest client or target a log line carries.
+const LOG_FIELD_MAX: usize = 200;
+
+/// `text` as one short, honest run of characters: control characters and
+/// the Unicode line breaks and direction overrides that could fake a
+/// second line or reorder one are dropped; past [`LOG_FIELD_MAX`] it is
+/// cut and ends in `…`.
+fn one_line(text: &str) -> String {
+    let mut chars = text.chars().filter(|c| {
+        !c.is_control()
+            && !matches!(c, '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+    });
+    let mut out: String = chars.by_ref().take(LOG_FIELD_MAX).collect();
+    if chars.next().is_some() {
+        out.push('…');
+    }
+    out
 }
 
 /// Runs `job`'s tool; `Err` holds the error answer.
@@ -1084,6 +1101,29 @@ mod tests {
     }
 
     #[test]
+    fn log_line_drops_spoofing_characters() {
+        let line = log_line(
+            "c\u{202E}x",
+            "t",
+            &json!({"path": "a\u{2028}b\u{2029}c\u{202A}d\u{2069}e\u{1b}[31m"}),
+        );
+        assert_eq!(line, "mcp: cx t abcde[31m");
+    }
+
+    #[test]
+    fn log_line_caps_client_and_target() {
+        let long = "x".repeat(500);
+        let line = log_line(&long, "t", &json!({"path": long}));
+        let field = format!("{}…", "x".repeat(200));
+        assert_eq!(line, format!("mcp: {field} t {field}"));
+        let exact = "y".repeat(200);
+        assert_eq!(
+            log_line("c", "t", &json!({"path": exact})),
+            format!("mcp: c t {exact}")
+        );
+    }
+
+    #[test]
     fn log_line_never_contains_values() {
         let secret = "s3cr3t-value";
         let args = json!({"path": "a.yaml", "text": secret, "name": "K", "value": secret,
@@ -1093,7 +1133,9 @@ mod tests {
         assert_eq!(line, "mcp: c write_file a.yaml");
     }
 
-    /// Records `mcp: ` log lines, to see what the host really logs.
+    /// Records `mcp: ` log lines, to see what the host really logs. The
+    /// logger is process-wide: tests read only the lines their own marker
+    /// names.
     struct Capture;
     static LINES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
     impl log::Log for Capture {
@@ -1109,10 +1151,22 @@ mod tests {
         fn flush(&self) {}
     }
 
+    /// Installs [`Capture`] once; false when another logger got there first.
+    fn capture_installed() -> bool {
+        static INSTALLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *INSTALLED.get_or_init(|| {
+            let ok = log::set_logger(&Capture).is_ok();
+            log::set_max_level(log::LevelFilter::Info);
+            ok
+        })
+    }
+
     #[gpui_kit::test]
     fn the_host_logs_each_call_without_values(cx: &mut TestAppContext) {
-        let _ = log::set_logger(&Capture);
-        log::set_max_level(log::LevelFilter::Info);
+        assert!(
+            capture_installed(),
+            "another logger is installed: the capture can't see the host's lines"
+        );
         let _f = open(cx, remembered());
         initialize(cx, 1, CLIENT);
         call(
@@ -1120,15 +1174,17 @@ mod tests {
             1,
             1,
             "__echo",
-            json!({"path": "r.yaml", "text": "TEXTVALUE", "value": "SETVALUE"}),
+            json!({"path": "log-probe.yaml", "text": "TEXTVALUE", "value": "SETVALUE"}),
         );
         answers(cx);
-        let lines = LINES.lock().unwrap().clone();
-        assert!(
-            lines.contains(&format!("mcp: {CLIENT} __echo r.yaml")),
-            "{lines:?}"
-        );
-        assert!(lines.iter().all(|l| !l.contains("VALUE")), "{lines:?}");
+        let mine: Vec<String> = LINES
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|l| l.contains("log-probe.yaml"))
+            .cloned()
+            .collect();
+        assert_eq!(mine, [format!("mcp: {CLIENT} __echo log-probe.yaml")]);
     }
 
     #[gpui_kit::test]
