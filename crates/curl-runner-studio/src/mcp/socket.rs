@@ -11,7 +11,7 @@ use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -43,7 +43,8 @@ pub enum Event {
 }
 
 struct Conn {
-    writer: Mutex<UnixStream>,
+    /// Feeds the connection's writer thread, so `send` never blocks.
+    out: Sender<Vec<u8>>,
     /// Separate handle so `close` never waits on a blocked write.
     ctl: UnixStream,
 }
@@ -115,7 +116,7 @@ impl Server {
         let mut buf = Vec::with_capacity(line.len() + 1);
         buf.extend_from_slice(line.as_bytes());
         buf.push(b'\n');
-        let _ = lock(&c.writer).write_all(&buf);
+        let _ = c.out.send(buf);
     }
 
     /// Disconnects `conn`; its reader reports `Closed`.
@@ -137,7 +138,9 @@ impl Server {
         } else {
             return;
         }
-        for c in lock(&self.shared.conns).values() {
+        // Shutting down unblocks stuck writes; dropping the senders ends idle
+        // writer threads.
+        for (_, c) in lock(&self.shared.conns).drain() {
             let _ = c.ctl.shutdown(std::net::Shutdown::Both);
         }
         let readers = std::mem::take(&mut *lock(&self.shared.readers));
@@ -177,13 +180,27 @@ fn admit(stream: UnixStream, shared: &Arc<Shared>, events: &Sender<Event>) {
     drop(stream);
     let peer = peer_of(&ctl);
     let conn = shared.next_id.fetch_add(1, Ordering::Relaxed);
-    lock(&shared.conns).insert(
-        conn,
-        Arc::new(Conn {
-            writer: Mutex::new(writer),
-            ctl,
-        }),
-    );
+    let (out, queue) = mpsc::channel::<Vec<u8>>();
+    let ctl_for_writer = match ctl.try_clone() {
+        Ok(c) => c,
+        Err(_) => return,
+    };
+    let writer_thread = thread::Builder::new()
+        .name(format!("mcp-write-{conn}"))
+        .spawn(move || {
+            let mut writer = writer;
+            while let Ok(buf) = queue.recv() {
+                if writer.write_all(&buf).is_err() {
+                    let _ = ctl_for_writer.shutdown(std::net::Shutdown::Both);
+                    break;
+                }
+            }
+        });
+    let Ok(writer_thread) = writer_thread else {
+        return;
+    };
+    lock(&shared.readers).push(writer_thread);
+    lock(&shared.conns).insert(conn, Arc::new(Conn { out, ctl }));
     if events.send(Event::Connected { conn, peer }).is_err() {
         lock(&shared.conns).remove(&conn);
         return;
@@ -319,6 +336,24 @@ mod tests {
         assert_eq!(&buf, b"pong\n");
         drop(client);
         assert_eq!(rx.recv_timeout(WAIT).unwrap(), Event::Closed { conn });
+    }
+
+    #[test]
+    fn send_never_blocks_on_a_client_that_does_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let (server, rx, path) = start(dir.path());
+        let _client = UnixStream::connect(&path).unwrap();
+        let Event::Connected { conn, .. } = rx.recv_timeout(WAIT).unwrap() else {
+            panic!("expected Connected");
+        };
+        let big = "x".repeat(1 << 20);
+        let t = std::time::Instant::now();
+        for _ in 0..8 {
+            server.send(conn, &big);
+        }
+        assert!(t.elapsed() < Duration::from_secs(1));
+        // A writer stuck on the full socket must not hang `stop`.
+        server.stop();
     }
 
     #[test]
