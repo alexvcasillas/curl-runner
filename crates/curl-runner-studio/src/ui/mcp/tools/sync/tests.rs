@@ -389,3 +389,159 @@ fn server_deleted_take_theirs_removes_the_file_without_asking(cx: &mut TestAppCo
             .unwrap()
     );
 }
+
+#[gpui_kit::test]
+fn resolve_conflict_leaves_the_focus_where_the_user_moves_it(cx: &mut TestAppContext) {
+    let (f, theirs, _) = conflicted(cx);
+    cx.update_window(f.window, |_, window, cx| {
+        f.ws.update(cx, |ws, cx| {
+            ws.open_file(Path::new("a.yaml"), window, cx);
+            ws.open_file(Path::new("b.yaml"), window, cx);
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let slot = start(
+        cx,
+        &f,
+        "resolve_conflict",
+        json!({"path": "a.yaml", "choice": "take_theirs"}),
+    );
+    // Mid-call, the user moves on.
+    let moved = cx
+        .update_window(f.window, |_, window, cx| {
+            let handle = f.ws.read(cx).focus.clone();
+            handle.focus(window, cx);
+            handle
+        })
+        .unwrap();
+    let out = ok(answer(cx, &f, &slot).expect("resolve_conflict answered"));
+    assert_eq!(read(&f, "a.yaml"), theirs, "the tab was reloaded");
+    let focused = cx
+        .update_window(f.window, |_, window, cx| window.focused(cx))
+        .unwrap();
+    assert_eq!(focused, Some(moved), "where the user put it");
+    settled(cx, &f, &out);
+}
+
+/// Every synced file removed here, and a first sync that refused to send
+/// their deletions: the footer's `All files removed`.
+fn emptied(cx: &mut TestAppContext) -> Fixture {
+    let f = synced(cx);
+    for rel in ["a.yaml", "b.yaml"] {
+        std::fs::remove_file(f.dir.path().join(rel)).unwrap();
+    }
+    let out = ok(call(cx, &f, "sync_now", json!({})));
+    assert_eq!(out["emptied"], true, "{out}");
+    assert_eq!(out["line"], "All files removed · Sync now to delete them");
+    assert_eq!(server_text(cx, &f, "a.yaml").as_deref(), Some(BASE));
+    f
+}
+
+#[gpui_kit::test]
+fn sync_now_refuses_mass_deletions_without_confirm(cx: &mut TestAppContext) {
+    let f = emptied(cx);
+    let e = err(call(cx, &f, "sync_now", json!({})));
+    assert_eq!(
+        e,
+        "All files removed · Sync now to delete them: pass confirm_deletions: true to delete \
+         them on the server."
+    );
+    let e = err(call(
+        cx,
+        &f,
+        "sync_now",
+        json!({"confirm_deletions": false}),
+    ));
+    assert!(e.contains("confirm_deletions"), "{e}");
+    for rel in ["a.yaml", "b.yaml"] {
+        assert_eq!(server_text(cx, &f, rel).as_deref(), Some(BASE), "{rel}");
+    }
+    let state = ok(call(cx, &f, "sync_state", json!({})));
+    assert_eq!(state["emptied"], true);
+}
+
+#[gpui_kit::test]
+fn sync_now_confirm_deletions_deletes_on_the_server(cx: &mut TestAppContext) {
+    let f = emptied(cx);
+    let out = ok(call(cx, &f, "sync_now", json!({"confirm_deletions": true})));
+    assert_eq!(out["emptied"], false, "{out}");
+    for rel in ["a.yaml", "b.yaml"] {
+        assert_eq!(server_text(cx, &f, rel), None, "{rel}");
+    }
+}
+
+#[gpui_kit::test]
+fn resolve_conflict_answers_busy_while_a_sync_runs(cx: &mut TestAppContext) {
+    let (f, _, _) = conflicted(cx);
+    f.ws.update(cx, |ws, _| ws.sync.running = true);
+    let busy = ok(call(
+        cx,
+        &f,
+        "resolve_conflict",
+        json!({"path": "a.yaml", "choice": "keep_mine"}),
+    ));
+    assert_eq!(busy["busy"], true);
+    f.ws.update(cx, |ws, _| ws.sync.running = false);
+    assert_eq!(read(&f, "a.yaml"), MINE, "nothing resolved");
+    assert_eq!(line(cx, &f), SyncLine::Conflicts(1));
+}
+
+#[gpui_kit::test]
+fn sync_state_reports_a_failed_sync(cx: &mut TestAppContext) {
+    use crate::model::backend::BackendError;
+    let f = synced(cx);
+    std::fs::write(f.dir.path().join("a.yaml"), MINE).unwrap();
+    f.backend
+        .dev()
+        .unwrap()
+        .refuse_next_sync(BackendError::Invalid("Too many files.".into()));
+    let out = ok(call(cx, &f, "sync_now", json!({})));
+    let error = out["error"].as_str().expect("an error").to_string();
+    assert!(error.starts_with("Couldn't sync: "), "{error}");
+    let state = ok(call(cx, &f, "sync_state", json!({})));
+    assert_eq!(state["error"], error);
+    // The next sync that gets through clears it.
+    let out = ok(call(cx, &f, "sync_now", json!({})));
+    assert!(out.get("error").is_none(), "{out}");
+    assert_eq!(server_text(cx, &f, "a.yaml").as_deref(), Some(MINE));
+}
+
+#[gpui_kit::test]
+fn a_failed_resolution_shows_on_the_screen_only_for_its_conflict(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let f = two_conflicts(cx);
+    cx.update_window(f.window, |_, window, cx| {
+        f.ws.update(cx, |ws, cx| ws.open_conflicts(window, cx));
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let has_error = |cx: &mut TestAppContext| {
+        cx.update_window(f.window, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find("conflict-error").is_some()
+        })
+        .unwrap()
+    };
+    f.backend.dev().unwrap().set_offline(true);
+    let offline = "You're offline. The conflict stays until you're back.";
+    // b.yaml isn't the shown one: the screen says nothing.
+    let e = err(call(
+        cx,
+        &f,
+        "resolve_conflict",
+        json!({"path": "b.yaml", "choice": "keep_mine"}),
+    ));
+    assert_eq!(e, offline);
+    assert!(!has_error(cx));
+    // a.yaml is: it says why.
+    let e = err(call(
+        cx,
+        &f,
+        "resolve_conflict",
+        json!({"path": "a.yaml", "choice": "keep_mine"}),
+    ));
+    assert_eq!(e, offline);
+    assert!(has_error(cx));
+}

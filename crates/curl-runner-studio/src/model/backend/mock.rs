@@ -59,6 +59,8 @@ pub struct MockBackend {
     pending: PendingSignIns,
     /// The next `publish` fails with this (tests and the dev menu).
     refuse_publish: Mutex<Option<BackendError>>,
+    /// The next `sync` fails with this (tests).
+    refuse_sync: Mutex<Option<BackendError>>,
 }
 
 /// [`DevControls::hold_updates`]: held, and the answers waiting on it.
@@ -255,6 +257,7 @@ impl MockBackend {
             gate: Arc::default(),
             pending: PendingSignIns::default(),
             refuse_publish: Mutex::default(),
+            refuse_sync: Mutex::default(),
         }
     }
 
@@ -1055,7 +1058,15 @@ impl Backend for MockBackend {
         let files: Vec<_> = local.iter().map(|f| (&f.rel, &f.hash, &f.base)).collect();
         self.record(format!("sync({collection:?}, {files:?}, {deleted:?})"));
         let (key, local, deleted) = (collection.clone(), local.to_vec(), deleted.to_vec());
+        let refused = self
+            .refuse_sync
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
         self.call(true, move |s| {
+            if let Some(e) = refused {
+                return Err(e);
+            }
             let author = signed_in(s)?.name;
             let col = s.synced.get(&key.id);
             // Already the same on the server (whatever the base): nothing
@@ -1321,6 +1332,10 @@ impl DevControls for MockBackend {
     #[cfg(test)]
     fn refuse_next_publish(&self, err: BackendError) {
         self.refuse_publish_next(err);
+    }
+    #[cfg(test)]
+    fn refuse_next_sync(&self, err: BackendError) {
+        *self.refuse_sync.lock().unwrap_or_else(|e| e.into_inner()) = Some(err);
     }
     fn set_offline(&self, on: bool) {
         self.set_toggle(|t| t.offline = on);

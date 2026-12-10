@@ -732,8 +732,11 @@ impl Workspace {
         }
     }
 
-    fn conflict_error(&mut self, error: String, cx: &mut Context<Self>) {
-        if let Some(view) = &self.conflict_view {
+    /// Says why `rel`'s resolution failed, on the screen if it shows `rel`.
+    fn conflict_error(&mut self, rel: &Path, error: String, cx: &mut Context<Self>) {
+        if let Some(view) = &self.conflict_view
+            && view.read(cx).current().is_some_and(|c| c.rel == rel)
+        {
             view.update(cx, |v, cx| v.set_error(Some(error), cx));
         }
     }
@@ -769,7 +772,8 @@ impl Workspace {
             self.confirm_delete_local(&c, window, cx);
             return;
         }
-        self.resolve_sync_conflict(c, choice, window, cx).detach();
+        self.resolve_sync_conflict(c, choice, false, window, cx)
+            .detach();
     }
 
     /// The open collection's root and key, while it syncs.
@@ -782,11 +786,13 @@ impl Workspace {
     /// Resolves `c` with `choice`, without asking: the disk part and the
     /// push run off the UI thread. One at a time, never during a sync. The
     /// task ends with the resolution, or why it didn't happen (the screen,
-    /// when there is one, says so too).
+    /// when it shows `c`, says so too). With `keep_focus`, the focus stays
+    /// where it is as the files are written and their tabs reloaded.
     pub(super) fn resolve_sync_conflict(
         &mut self,
         c: Conflict,
         choice: Choice,
+        keep_focus: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), String>> {
@@ -824,7 +830,7 @@ impl Workspace {
                             if !same(this, cx) {
                                 return Err(OTHER.to_string());
                             }
-                            this.resolve_failed(e.to_string(), window, cx);
+                            this.resolve_failed(&c.rel, e.to_string(), window, cx);
                             if e == ResolveError::ChangedSince {
                                 this.run_sync(window, cx);
                             }
@@ -848,64 +854,88 @@ impl Workspace {
                     call.await.map(Some)
                 }
             };
-            this.update_in(cx, |this, window, cx| match pushed {
-                _ if !same(this, cx) => Err(OTHER.to_string()),
-                Ok(Some(report)) => {
-                    match report.conflicts.into_iter().find(|x| x.rel == c.rel) {
-                        // Changed on the server again meanwhile: shown anew.
-                        Some(newer) => {
-                            let text = format!(
-                                "{} changed it again. Pick once more.",
-                                newer.server_author
-                            );
-                            this.replace_conflict(newer, cx);
-                            this.resolve_failed(text.clone(), window, cx);
-                            Err(text)
-                        }
-                        None => {
-                            this.settle(&c, resolved.base, resolved.touched, window, cx);
-                            Ok(())
-                        }
-                    }
-                }
-                Ok(None) => {
-                    let removed = c.server_deleted && choice == Choice::TakeTheirs;
-                    if removed {
-                        for ix in this.state.tabs_under(&c.rel) {
-                            this.state.close(ix);
-                            this.tabs.remove(ix);
+            this.update_in(cx, |this, window, cx| {
+                let focus = keep_focus.then(|| window.focused(cx)).flatten();
+                let out = match pushed {
+                    _ if !same(this, cx) => Err(OTHER.to_string()),
+                    Ok(Some(report)) => {
+                        match report.conflicts.into_iter().find(|x| x.rel == c.rel) {
+                            // Changed on the server again meanwhile: shown anew.
+                            Some(newer) => {
+                                let text = format!(
+                                    "{} changed it again. Pick once more.",
+                                    newer.server_author
+                                );
+                                this.replace_conflict(newer, cx);
+                                this.resolve_failed(&c.rel, text.clone(), window, cx);
+                                Err(text)
+                            }
+                            None => {
+                                this.settle(&c, resolved.base, resolved.touched, window, cx);
+                                Ok(())
+                            }
                         }
                     }
-                    this.settle(&c, resolved.base, resolved.touched, window, cx);
-                    Ok(())
-                }
-                // Keep both's copy stays on disk: it holds the server's text,
-                // so a retry finds it and reuses it rather than adding a
-                // `.server-2.yaml`; left alone, it syncs like any new file.
-                Err(e) => {
-                    let text = match e {
-                        BackendError::Offline => {
-                            "You're offline. The conflict stays until you're back.".to_string()
+                    Ok(None) => {
+                        let removed = c.server_deleted && choice == Choice::TakeTheirs;
+                        if removed {
+                            for ix in this.state.tabs_under(&c.rel) {
+                                this.state.close(ix);
+                                this.tabs.remove(ix);
+                            }
                         }
-                        e => format!("Couldn't resolve it: {e}"),
-                    };
-                    this.resolve_failed(text.clone(), window, cx);
-                    Err(text)
+                        this.settle(&c, resolved.base, resolved.touched, window, cx);
+                        Ok(())
+                    }
+                    // Keep both's copy stays on disk: it holds the server's text,
+                    // so a retry finds it and reuses it rather than adding a
+                    // `.server-2.yaml`; left alone, it syncs like any new file.
+                    Err(e) => {
+                        let text = match e {
+                            BackendError::Offline => {
+                                "You're offline. The conflict stays until you're back.".to_string()
+                            }
+                            e => format!("Couldn't resolve it: {e}"),
+                        };
+                        this.resolve_failed(&c.rel, text.clone(), window, cx);
+                        Err(text)
+                    }
+                };
+                if let Some(focus) = focus {
+                    this.keep_focus(focus, window, cx);
                 }
+                out
             })
             .unwrap_or_else(|_| Err(CLOSED.into()))
         })
     }
 
     /// The resolution did not happen: say why; the conflict stays.
-    fn resolve_failed(&mut self, error: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn resolve_failed(
+        &mut self,
+        rel: &Path,
+        error: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.sync.running = false;
         self.conflicts_changed(cx);
-        self.conflict_error(error, cx);
+        self.conflict_error(rel, error, cx);
         if std::mem::take(&mut self.sync.again) {
             self.run_sync(window, cx);
         }
         self.sync_changed(cx);
+    }
+
+    /// Gives `focus` back after a resolution moved it (a reloaded tab's
+    /// editor takes it), unless it was the conflict screen's and the
+    /// screen closed: then it is where the screen's buttons leave it.
+    fn keep_focus(&mut self, focus: FocusHandle, window: &mut Window, cx: &mut Context<Self>) {
+        let screen = self.conflict_view.as_ref().map(|v| v.focus_handle(cx));
+        let closed = screen.as_ref() == Some(&focus) && !self.conflicts_shown();
+        if !closed && window.focused(cx).as_ref() != Some(&focus) {
+            focus.focus(window, cx);
+        }
     }
 
     fn replace_conflict(&mut self, newer: Conflict, cx: &mut Context<Self>) {

@@ -13,7 +13,7 @@ use crate::model::backend::Conflict;
 use crate::model::conflict::Choice;
 use crate::ui::sync::SyncLine;
 use crate::ui::workspace::Workspace;
-use gpui_kit::{Context, Focusable as _, Window};
+use gpui_kit::{Context, Window};
 use serde_json::{Value, json};
 
 const SYNCING: &str = "A sync is in progress: wait for it.";
@@ -36,8 +36,14 @@ pub fn tools() -> Vec<(ToolSpec, ToolFn)> {
             spec(
                 "sync_now",
                 "Syncs the open collection with Cloud at once (as Sync now does) and waits for \
-                 it, then answers as sync_state. While a sync is in progress it answers busy.",
-                json!({"type": "object", "properties": {"timeout_secs": timeout.clone()}}),
+                 it, then answers as sync_state. While a sync is in progress it answers busy. \
+                 When every synced file was removed here, it refuses unless confirm_deletions \
+                 is true, which deletes them on the server.",
+                json!({"type": "object", "properties": {
+                    "confirm_deletions": {"type": "boolean",
+                        "description": "When every synced file was removed here (emptied in \
+                                        sync_state), delete them all on the server too"},
+                    "timeout_secs": timeout.clone()}}),
             ),
             sync_now,
         ),
@@ -45,7 +51,8 @@ pub fn tools() -> Vec<(ToolSpec, ToolFn)> {
             spec(
                 "sync_state",
                 "The open collection's sync as the sidebar's footer shows it: its line, the \
-                 changes waiting, when it last synced, and the conflicts to resolve.",
+                 changes waiting, when it last synced, the conflicts to resolve, and whether \
+                 every synced file was removed here (emptied).",
                 json!({"type": "object", "properties": {}}),
             ),
             |_, ws, _, _| done(Ok(state_json(ws))),
@@ -76,6 +83,7 @@ fn state_json(ws: &Workspace) -> Value {
         "pending": ws.sync.pending,
         "last_synced": ws.last_synced().map(|at| at.to_rfc3339()),
         "conflicts": conflicts,
+        "emptied": ws.sync.emptied,
     });
     if let Some(e) = ws.sync_failed() {
         out["error"] = json!(e);
@@ -138,9 +146,19 @@ fn sync_now(
     if ws.sync.running {
         return busy();
     }
+    // The footer's gate before every synced file is deleted on the server.
+    if ws.sync.emptied && args.get("confirm_deletions").and_then(Value::as_bool) != Some(true) {
+        return done(Err(format!(
+            "{}: pass confirm_deletions: true to delete them on the server.",
+            SyncLine::AllRemoved.text(chrono::Utc::now())
+        )));
+    }
     ws.sync_now(window, cx);
     if !ws.sync.running {
-        return done(Err("The sync didn't start.".into()));
+        return done(Err(format!(
+            "The sync didn't start: {}.",
+            ws.sync_line().text(chrono::Utc::now())
+        )));
     }
     let deadline = cx.background_executor().now() + super::super::timeout(args);
     ToolOutcome::Wait(cx.spawn_in(window, async move |this, cx| {
@@ -201,27 +219,11 @@ fn resolve_conflict(
             "{path} has unsaved changes in the editor: save or discard them first."
         )));
     }
-    // Writing the file reloads its tab, and the focus stays where it was.
-    let focus = window.focused(cx);
-    let resolved = ws.resolve_sync_conflict(c, choice, window, cx);
+    // Writing the file reloads its tab; the focus stays where it is.
+    let resolved = ws.resolve_sync_conflict(c, choice, true, window, cx);
     let deadline = cx.background_executor().now() + super::super::timeout(args);
     ToolOutcome::Wait(cx.spawn_in(window, async move |this, cx| {
-        let outcome = resolved.await;
-        let restored = this.update_in(cx, |ws, window, cx| {
-            // The conflict screen, closed by the last resolution, hands
-            // the focus on as its own buttons do.
-            let screen = ws.conflict_view.as_ref().map(|v| v.focus_handle(cx));
-            let gone = screen.is_some() && screen == focus && !ws.conflicts_shown();
-            if let Some(focus) = focus.as_ref().filter(|_| !gone)
-                && window.focused(cx).as_ref() != Some(focus)
-            {
-                focus.focus(window, cx);
-            }
-        });
-        if restored.is_err() {
-            return ToolResult::Error(super::CLOSED.into());
-        }
-        if let Err(e) = outcome {
+        if let Err(e) = resolved.await {
             return ToolResult::Error(e);
         }
         // The sync the last resolution starts, and the base written.
