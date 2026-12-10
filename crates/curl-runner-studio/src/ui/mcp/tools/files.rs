@@ -19,6 +19,7 @@ use crate::ui::import_dialog::{ToolSource, read_postman};
 use crate::ui::new_dialog::{METHODS, NO_NAME, blank_request};
 use crate::ui::workspace::{Workspace, set_editor_text};
 use curl_runner_core::lint::Severity;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::{AppContext as _, Context, Window};
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -33,6 +34,7 @@ pub fn tools() -> Vec<(ToolSpec, ToolFn)> {
         input_schema: schema,
     };
     let path = |what: &str| json!({"type": "string", "description": what});
+    let timeout = json!({"type": "number", "description": "Default 60, at most 600"});
     vec![
         (
             spec(
@@ -132,7 +134,8 @@ pub fn tools() -> Vec<(ToolSpec, ToolFn)> {
                     "postman_file": path("A Postman collection: an absolute path, or one \
                                           relative to the collection's folder"),
                     "folder": path("Where the files go, relative to the collection's folder; \
-                                    default: the collection's folder")}}),
+                                    default: the collection's folder"),
+                    "timeout_secs": timeout.clone()}}),
             ),
             import,
         ),
@@ -143,7 +146,8 @@ pub fn tools() -> Vec<(ToolSpec, ToolFn)> {
                  request file, or for every request file in the collection. Open files are \
                  checked as the editor holds them.",
                 json!({"type": "object", "properties": {
-                    "path": path("A request file; default: the whole collection")}}),
+                    "path": path("A request file; default: the whole collection"),
+                    "timeout_secs": timeout}}),
             ),
             problems,
         ),
@@ -159,18 +163,17 @@ fn root_of(ws: &Workspace) -> Result<PathBuf, String> {
         .ok_or_else(|| NO_COLLECTION.to_string())
 }
 
-/// `args[key]`: a path in the open collection, relative to its root
-/// (symlinks inside it followed; `""` is the root itself).
+/// `args[key]`: a path in the open collection, relative to its root, as
+/// named (`""` is the root itself). [`paths::resolve`] confines it; the
+/// entry itself is what the tools act on, so a symlink is renamed or
+/// deleted as the sidebar does, not its target.
 fn rel_arg(ws: &Workspace, args: &Value, key: &str) -> Result<PathBuf, String> {
-    let root = root_of(ws)?;
-    let full = paths::resolve(&root, str_arg(args, key)?)?;
-    let real = root
-        .canonicalize()
-        .map_err(|e| format!("Couldn't read the collection's folder: {e}"))?;
-    Ok(full
-        .strip_prefix(&real)
-        .map(Path::to_path_buf)
-        .unwrap_or_default())
+    let text = str_arg(args, key)?;
+    paths::resolve(&root_of(ws)?, text)?;
+    Ok(Path::new(text)
+        .components()
+        .filter(|c| matches!(c, std::path::Component::Normal(_)))
+        .collect())
 }
 
 /// An optional folder argument: the root when it is left out.
@@ -306,15 +309,36 @@ fn write_file(
     if created {
         ws.create_request_file(&rel, "")?;
     }
-    ws.open_file(&rel, window, cx);
-    let ix = ws
+    ws.open_file_from_tool(&rel, window, cx);
+    let saved = ws
         .state
         .position(&rel)
-        .ok_or_else(|| format!("Couldn't open {path}."))?;
-    ws.state.open[ix].set_text(text);
-    set_editor_text(&ws.tabs[ix].editor, &ws.state.open[ix].text, window, cx);
-    ws.text_replaced(ix, cx);
-    ws.save_tab(ix, window, cx)?;
+        .ok_or_else(|| format!("Couldn't open {path}."))
+        .and_then(|ix| {
+            ws.state.open[ix].set_text(text);
+            // Setting an editor's text focuses it: a dialog that is up
+            // keeps its focus.
+            let dialog_focus = window
+                .has_active_dialog(cx)
+                .then(|| window.focused(cx))
+                .flatten();
+            set_editor_text(&ws.tabs[ix].editor, &ws.state.open[ix].text, window, cx);
+            if let Some(focus) = dialog_focus {
+                focus.focus(window, cx);
+            }
+            ws.text_replaced(ix, cx);
+            ws.save_tab(ix, window, cx).map(|()| ix)
+        });
+    let ix = match saved {
+        Ok(ix) => ix,
+        Err(e) => {
+            // The empty file this call made goes again, with its tab.
+            if created {
+                let _ = ws.try_delete(&rel, window, cx);
+            }
+            return Err(e);
+        }
+    };
     let doc = &ws.state.open[ix];
     Ok(json!({
         "path": path,
@@ -348,7 +372,7 @@ fn new_request(
     let text = blank_request(name, &method, text_arg("url"))?;
     let rel = folder.join(file_name_for(name));
     ws.create_request_file(&rel, &text)?;
-    ws.open_file(&rel, window, cx);
+    ws.open_file_from_tool(&rel, window, cx);
     Ok(json!({ "path": shown(&rel) }))
 }
 
@@ -389,7 +413,7 @@ fn duplicate(
     let text = std::fs::read_to_string(root_of(ws)?.join(&from))
         .map_err(|e| format!("Couldn't read {}: {e}", shown(&from)))?;
     ws.create_request_file(&to, &text)?;
-    ws.open_file(&to, window, cx);
+    ws.open_file_from_tool(&to, window, cx);
     Ok(json!({ "path": shown(&to) }))
 }
 
@@ -446,6 +470,18 @@ fn postman_arg(ws: &Workspace, args: &Value) -> Result<PathBuf, String> {
     }
 }
 
+/// An `import` call's work is still running (it goes on past the call's
+/// timeout): another waits for it.
+#[derive(Default)]
+pub(super) struct Importing(pub bool);
+
+impl gpui_kit::Global for Importing {}
+
+/// Whether a tool's import is still running (`studio_status`).
+pub(super) fn importing(cx: &gpui_kit::App) -> bool {
+    cx.try_global::<Importing>().is_some_and(|i| i.0)
+}
+
 /// The Import dialog's Import on a dialog that is never shown. It reaches
 /// the workspace, so it runs once the tool's borrow ends.
 fn import(
@@ -454,6 +490,11 @@ fn import(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> ToolOutcome {
+    if importing(cx) {
+        return ToolOutcome::Done(ToolResult::Ok(
+            json!({"busy": true, "message": "An import is still running."}),
+        ));
+    }
     let checked = (|| {
         root_of(ws)?;
         let given = |key| args.get(key).is_some_and(|v| !v.is_null());
@@ -476,7 +517,24 @@ fn import(
     };
     let before = tree_files(ws);
     let dialog = ws.import_dialog(folder.clone(), window, cx);
+    cx.set_global(Importing(true));
     ToolOutcome::Wait(cx.spawn_in(window, async move |this, cx| {
+        let result = import_in(this.clone(), dialog, source, folder, before, cx).await;
+        this.update(cx, |_, cx| cx.set_global(Importing(false)))
+            .ok();
+        result
+    }))
+}
+
+async fn import_in(
+    this: gpui_kit::WeakEntity<Workspace>,
+    dialog: gpui_kit::Entity<crate::ui::import_dialog::ImportDialog>,
+    source: Source,
+    folder: PathBuf,
+    before: HashSet<PathBuf>,
+    cx: &mut gpui_kit::AsyncWindowContext,
+) -> ToolResult {
+    {
         let source = match source {
             Source::Curl(text) => ToolSource::Curl(text),
             Source::Postman(path) => {
@@ -506,7 +564,7 @@ fn import(
             })
             .map_err(|_| CLOSED.to_string()),
         )
-    }))
+    }
 }
 
 /// A file to check: its text as the editor holds it (and its problems,
@@ -555,7 +613,7 @@ fn problems(
     };
     ToolOutcome::Wait(cx.background_spawn(async move {
         let (mut errors, mut warnings) = (0, 0);
-        let mut files = Vec::new();
+        let (mut files, mut unreadable) = (Vec::new(), Vec::new());
         for check in checks {
             let (rel, text, found) = match check {
                 Check::Open(rel, text, Some(found)) => (rel, text, found),
@@ -568,8 +626,14 @@ fn problems(
                         let found = diagnose_file(&rel, &text);
                         (rel, text, found)
                     }
-                    Err(e) => {
+                    // One file: that is the answer. The collection: the
+                    // rest is still checked.
+                    Err(e) if !whole => {
                         return ToolResult::Error(format!("Couldn't read {}: {e}", shown(&rel)));
+                    }
+                    Err(e) => {
+                        unreadable.push(json!({"path": shown(&rel), "error": e.to_string()}));
+                        continue;
                     }
                 },
             };
@@ -585,7 +649,11 @@ fn problems(
                 files.push(json!({"path": shown(&rel), "problems": problems_json(&text, &found)}));
             }
         }
-        ToolResult::Ok(json!({"files": files, "errors": errors, "warnings": warnings}))
+        let mut out = json!({"files": files, "errors": errors, "warnings": warnings});
+        if !unreadable.is_empty() {
+            out["unreadable"] = Value::Array(unreadable);
+        }
+        ToolResult::Ok(out)
     }))
 }
 

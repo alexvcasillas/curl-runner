@@ -689,6 +689,7 @@ impl ImportDialog {
                 secrets: written.secrets,
                 secret_names: written.secret_names,
                 save_secrets: self.save_secrets,
+                focus: shown || !window.has_active_dialog(cx),
             };
             self.ws
                 .update(cx, |ws, cx| ws.imported(imported, window, cx))
@@ -2307,6 +2308,7 @@ impl Workspace {
             secrets,
             secret_names,
             save_secrets,
+            focus,
         } = imported;
         if opened {
             if !self.open_collection(&root, window, cx) {
@@ -2357,7 +2359,8 @@ impl Workspace {
             self.invalidate_secrets();
         }
         match first {
-            Some(first) => self.open_file(&first, window, cx),
+            Some(first) if focus => self.open_file(&first, window, cx),
+            Some(first) => self.open_file_from_tool(&first, window, cx),
             None => notify_error("Nothing was imported.".into(), window, cx),
         }
         self.refresh_vars(cx);
@@ -2419,6 +2422,9 @@ struct Imported {
     /// More names to mark secret, whose values aren't in `secrets`.
     secret_names: Vec<String>,
     save_secrets: bool,
+    /// The first file's editor takes focus (an MCP tool's import doesn't
+    /// take it from a dialog that is up).
+    focus: bool,
 }
 
 #[cfg(test)]

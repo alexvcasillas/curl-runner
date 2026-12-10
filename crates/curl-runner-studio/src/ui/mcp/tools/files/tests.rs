@@ -1,4 +1,5 @@
 use super::super::testkit::*;
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -436,4 +437,191 @@ fn import_curl_creates_requests(cx: &mut TestAppContext) {
     assert!(e.contains("isn't a file"), "{e}");
     let e = err(call(cx, &f, "import", json!({"curl": "not a command"})));
     assert_eq!(e, "Paste a curl command to import.");
+}
+
+#[gpui_kit::test]
+fn rename_and_delete_act_on_a_symlink_not_its_target(cx: &mut TestAppContext) {
+    let f = open(cx);
+    let root = f.dir.path();
+    std::os::unix::fs::symlink(root.join("a.yaml"), root.join("link.yaml")).unwrap();
+    std::fs::create_dir(root.join("users")).unwrap();
+    std::fs::write(root.join("users/get.yaml"), REQUEST).unwrap();
+    std::os::unix::fs::symlink(root.join("users"), root.join("people")).unwrap();
+    let is_link = |p: &str| {
+        root.join(p)
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+    };
+
+    let out = ok(call(
+        cx,
+        &f,
+        "rename",
+        json!({"path": "link.yaml", "new_name": "alias"}),
+    ));
+    assert_eq!(out["path"], "alias.yaml");
+    assert!(is_link("alias.yaml"));
+    assert!(!is_link("link.yaml") && !root.join("link.yaml").exists());
+    assert_eq!(disk(&f, "a.yaml").as_deref(), Some(REQUEST));
+
+    ok(call(cx, &f, "delete", json!({"path": "alias.yaml"})));
+    assert!(root.join("alias.yaml").symlink_metadata().is_err());
+    assert_eq!(disk(&f, "a.yaml").as_deref(), Some(REQUEST));
+
+    ok(call(cx, &f, "delete", json!({"path": "people"})));
+    assert!(root.join("people").symlink_metadata().is_err());
+    assert_eq!(disk(&f, "users/get.yaml").as_deref(), Some(REQUEST));
+}
+
+#[gpui_kit::test]
+fn tools_leave_an_open_dialog_its_focus(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
+    let f = open(cx);
+    cx.update_window(f.window, |_, window, cx| {
+        f.ws.update(cx, |ws, cx| {
+            ws.new_request(None, window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let focused = |cx: &mut TestAppContext| {
+        cx.update_window(f.window, |_, window, cx| {
+            assert!(window.has_active_dialog(cx));
+            window.focused(cx)
+        })
+        .unwrap()
+    };
+    let before = focused(cx);
+    assert!(before.is_some());
+    // Drawn again: the dialog's first build focused its name field.
+    cx.update_window(f.window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    assert_eq!(focused(cx), before, "settled before the calls");
+    ok(call(
+        cx,
+        &f,
+        "write_file",
+        json!({"path": "b.yaml", "text": GET_USER}),
+    ));
+    assert_eq!(focused(cx), before, "write_file");
+    ok(call(
+        cx,
+        &f,
+        "new_request",
+        json!({"name": "C", "url": "https://x.test"}),
+    ));
+    assert_eq!(focused(cx), before, "new_request");
+    ok(call(
+        cx,
+        &f,
+        "duplicate",
+        json!({"path": "a.yaml", "new_path": "d.yaml"}),
+    ));
+    assert_eq!(focused(cx), before, "duplicate");
+    ok(call(
+        cx,
+        &f,
+        "import",
+        json!({"curl": "curl https://api.example.com/v1/e"}),
+    ));
+    assert_eq!(focused(cx), before, "the dialog keeps its focus");
+    // The files did open.
+    assert_eq!(tabs(cx, &f).len(), 4, "{:?}", tabs(cx, &f));
+}
+
+#[gpui_kit::test]
+fn import_is_busy_while_one_runs(cx: &mut TestAppContext) {
+    let f = open(cx);
+    cx.update(|cx| cx.set_global(super::Importing(true)));
+    let out = ok(call(
+        cx,
+        &f,
+        "import",
+        json!({"curl": "curl https://api.example.com/v1/x"}),
+    ));
+    assert_eq!(out["busy"], true, "{out}");
+    let status = ok(call(cx, &f, "studio_status", json!({})));
+    assert!(
+        status["in_progress"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("import")),
+        "{status}"
+    );
+    assert!(listed(cx, &f) == ["a.yaml"]);
+    cx.update(|cx| cx.set_global(super::Importing(false)));
+    let out = ok(call(
+        cx,
+        &f,
+        "import",
+        json!({"curl": "curl https://api.example.com/v1/x"}),
+    ));
+    assert_eq!(out["imported"].as_array().unwrap().len(), 1, "{out}");
+    // Done: no longer in progress.
+    assert!(!cx.update(|cx| super::importing(cx)));
+    // Both wait tools take a timeout.
+    for name in ["import", "problems"] {
+        let spec = &super::super::tools()
+            .iter()
+            .find(|(s, _)| s.name == name)
+            .unwrap()
+            .0;
+        assert!(
+            spec.input_schema["properties"]["timeout_secs"].is_object(),
+            "{name}"
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn problems_skip_an_unreadable_file(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let f = open(cx);
+    let locked = f.dir.path().join("locked.yaml");
+    std::fs::write(&locked, NO_URL).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // A save refreshes the tree, which now lists it.
+    ok(call(
+        cx,
+        &f,
+        "write_file",
+        json!({"path": "b.yaml", "text": NO_URL}),
+    ));
+    let out = ok(call(cx, &f, "problems", json!({})));
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(out["unreadable"][0]["path"], "locked.yaml", "{out}");
+    let paths: Vec<&Value> = out["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| &f["path"])
+        .collect();
+    assert_eq!(paths, [&json!("b.yaml")]);
+}
+
+#[gpui_kit::test]
+fn write_file_removes_a_new_file_it_could_not_save(cx: &mut TestAppContext) {
+    let f = open(cx);
+    f.ws.update(cx, |ws, _| ws.fail_saves = true);
+    let e = err(call(
+        cx,
+        &f,
+        "write_file",
+        json!({"path": "users/new.yaml", "text": GET_USER}),
+    ));
+    assert!(e.contains("Couldn't save users/new.yaml"), "{e}");
+    assert!(disk(&f, "users/new.yaml").is_none());
+    assert!(tabs(cx, &f).is_empty());
+    assert_eq!(listed(cx, &f), ["a.yaml"]);
+    // An existing file stays, its edit kept in the tab.
+    let e = err(call(
+        cx,
+        &f,
+        "write_file",
+        json!({"path": "a.yaml", "text": GET_USER}),
+    ));
+    assert!(e.contains("Couldn't save a.yaml"), "{e}");
+    assert_eq!(disk(&f, "a.yaml").as_deref(), Some(REQUEST));
+    assert_eq!(tabs(cx, &f), [("a.yaml".to_string(), true)]);
 }

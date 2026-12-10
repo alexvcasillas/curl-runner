@@ -140,6 +140,7 @@ fn status_json(ws: &Workspace, cx: &App) -> Value {
         ("publish", ws.publish.publishing.is_some()),
         ("open_shared_link", open_shared_busy),
         ("update", ws.updating.is_some()),
+        ("import", super::files::importing(cx)),
     ]
     .into_iter()
     .filter_map(|(what, on)| on.then_some(what))

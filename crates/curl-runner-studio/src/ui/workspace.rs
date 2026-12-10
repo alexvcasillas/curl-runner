@@ -244,6 +244,9 @@ pub struct Workspace {
     /// Every refusal toast and update prompt shown (tests read them).
     #[cfg(test)]
     pub(super) toasts: Vec<String>,
+    /// Tests: every save fails.
+    #[cfg(test)]
+    pub(super) fail_saves: bool,
     pub(super) status: Entity<StatusBar>,
     pub(super) focus: FocusHandle,
     /// Set once the user agreed to close the window with unsaved changes.
@@ -380,6 +383,8 @@ impl Workspace {
             watched: Vec::new(),
             #[cfg(test)]
             toasts: Vec::new(),
+            #[cfg(test)]
+            fail_saves: false,
             status,
             focus,
             closing: false,
@@ -923,6 +928,28 @@ impl Workspace {
     // Tabs and editors.
 
     pub(super) fn open_file(&mut self, rel: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_file_focusing(rel, true, window, cx);
+    }
+
+    /// [`open_file`](Self::open_file) for the MCP tools: the editor takes
+    /// focus only when no dialog is up, so a call never pulls it from one.
+    pub(in crate::ui) fn open_file_from_tool(
+        &mut self,
+        rel: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus = !window.has_active_dialog(cx);
+        self.open_file_focusing(rel, focus, window, cx);
+    }
+
+    fn open_file_focusing(
+        &mut self,
+        rel: &Path,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match self.state.open_document(rel) {
             Ok((ix, true)) => {
                 let text = self.state.open[ix].text.clone();
@@ -938,7 +965,9 @@ impl Workspace {
                 return;
             }
         }
-        self.focus_active_editor(window, cx);
+        if focus {
+            self.focus_active_editor(window, cx);
+        }
         self.sync_chrome(window, cx);
     }
 
@@ -1217,6 +1246,13 @@ impl Workspace {
             return Err("No collection is open.".into());
         };
         let doc = &mut self.state.open[ix];
+        #[cfg(test)]
+        if self.fail_saves {
+            return Err(format!(
+                "Couldn't save {}: test failure",
+                doc.rel_path.display()
+            ));
+        }
         doc.save(&collection.root)
             .map_err(|e| format!("Couldn't save {}: {e}", doc.rel_path.display()))?;
         // The method badge may have changed.
