@@ -24,6 +24,7 @@
     "env-files",
     "cloud",
     "cloud-admin",
-    "studio"
+    "studio",
+    "studio-mcp"
   ]
 }
