@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 mod files;
 mod running;
 mod status;
+#[cfg(feature = "server")]
+mod sync;
 #[cfg(test)]
 mod testkit;
 
@@ -27,6 +29,8 @@ pub fn tools() -> &'static [(ToolSpec, ToolFn)] {
 
 fn all() -> Vec<(ToolSpec, ToolFn)> {
     let tools = [status::tools(), files::tools(), running::tools()].concat();
+    #[cfg(feature = "server")]
+    let tools = [tools, sync::tools()].concat();
     #[cfg(any(test, feature = "mcp-controls"))]
     let tools = [tools, super::controls::tools()].concat();
     #[cfg(test)]

@@ -55,6 +55,10 @@ pub(super) struct SyncState {
     pub(super) running: bool,
     /// A sync was asked for while one was in flight.
     pub(super) again: bool,
+    /// The waiting changes are being counted.
+    counting: bool,
+    /// Why the last sync failed (not offline), until the next one is in.
+    failed: Option<String>,
     /// The last call failed as offline.
     pub(super) offline: bool,
     /// The collection folder could not be read: nothing is sent.
@@ -621,9 +625,11 @@ impl Workspace {
         };
         let deletions = !self.pull_only();
         let scan = cx.background_spawn(async move { scan_sync_files(&root) });
+        self.sync.counting = true;
         self.sync.scan = Some(cx.spawn_in(window, async move |this, cx| {
             let scan = scan.await;
             this.update_in(cx, |this, window, cx| {
+                this.sync.counting = false;
                 let verdict = verdict(&scan, &this.sync.base);
                 // A received copy never deletes: an empty one is unreadable.
                 this.sync.unreadable =
@@ -769,6 +775,7 @@ impl Workspace {
         self.sync.running = false;
         self.sync.unreadable = false;
         self.sync.emptied = false;
+        self.sync.failed = None;
         match result {
             Ok(report) => {
                 // A new version on a Cloud collection: the foot's
@@ -836,7 +843,11 @@ impl Workspace {
             }
             // Signed out meanwhile: the footer reads `Local only`.
             Err(BackendError::SignedOut) => {}
-            Err(e) => super::workspace::notify_error(format!("Couldn't sync: {e}"), window, cx),
+            Err(e) => {
+                let text = format!("Couldn't sync: {e}");
+                self.sync.failed = Some(text.clone());
+                super::workspace::notify_error(text, window, cx);
+            }
         }
         self.refresh_pending(false, window, cx);
         // Settled by the sync itself (edited to match, say): nothing to show.
@@ -936,6 +947,26 @@ impl Workspace {
                 }
             }
         }));
+    }
+
+    /// When the last sync finished (or the server's, on open).
+    #[cfg(feature = "server")]
+    pub(super) fn last_synced(&self) -> Option<DateTime<Utc>> {
+        self.sync.at
+    }
+
+    /// Why the last sync failed, other than offline.
+    #[cfg(feature = "server")]
+    pub(super) fn sync_failed(&self) -> Option<&str> {
+        self.sync.failed.as_deref()
+    }
+
+    /// Nothing in flight: no sync or follow-up, the waiting changes
+    /// counted and the base written.
+    #[cfg(feature = "server")]
+    pub(super) fn sync_settled(&self) -> bool {
+        let s = &self.sync;
+        !s.running && !s.again && !s.counting && !s.saver.busy
     }
 
     /// The status bar and the app's Settings follow the footer.
