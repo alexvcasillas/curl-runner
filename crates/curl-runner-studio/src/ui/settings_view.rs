@@ -15,8 +15,8 @@ use super::coming_soon::soon_card;
 use super::icons::{self, glyph};
 use super::inspector::env_label;
 use super::settings_kit::{
-    MASK, back_link, card, card_body, card_footer, card_text, card_title, kbd_key, nav_item,
-    primary_button, segment, segments, setting_row, small_button, switch, th,
+    MASK, back_link, card, card_body, card_footer, card_text, card_title, kbd_key, label_text,
+    nav_item, primary_button, segment, segments, setting_row, small_button, switch, th,
 };
 use super::sign_in::SETUP_GUIDE_URL;
 use super::workspace::notify_error;
@@ -669,8 +669,135 @@ impl SettingsView {
                 .into_any_element()
         });
         std::iter::once(startup.into_any_element())
+            .chain(std::iter::once(self.render_mcp(cx).into_any_element()))
             .chain(data)
             .collect()
+    }
+
+    /// General › AI assistants: the switch, and while it is on, how to
+    /// connect and who is remembered.
+    fn render_mcp(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let mcp = &self.settings.mcp;
+        let mut body = card("mcp-card").aria_label("AI assistants").child(
+            card_body().child(card_title("AI assistants")).child(card_text(
+                "An assistant you allow can read and change what the studio shows, and run requests. Nothing connects until you say so.",
+            )),
+        );
+        body = body.child(
+            setting_row(
+                "mcp-enabled",
+                MCP_LABEL,
+                "Serves a local socket for assistants on this Mac. Turn it off to close it.",
+                true,
+                switch(mcp.enabled, true),
+            )
+            .role(Role::Switch)
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.update_settings(|s| s.mcp.enabled = !s.mcp.enabled, window, cx)
+            })),
+        );
+        if !mcp.enabled {
+            return body;
+        }
+        let exe = std::env::current_exe()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| "curl-runner-studio".into());
+        let snippet =
+            |id: &'static str, copy: &'static str, label: &'static str, text: String| {
+                let for_copy = text.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .px(px(24.))
+                    .py(px(16.))
+                    .border_t_1()
+                    .border_color(color("border-100"))
+                    .child(label_text(label))
+                    .child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap(px(12.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .px(px(12.))
+                                    .py(px(10.))
+                                    .border_1()
+                                    .border_color(color("border-100"))
+                                    .rounded(px(6.))
+                                    .font_family(mono_font())
+                                    .text_size(px(12.))
+                                    .child(text),
+                            )
+                            .child(small_button(id, copy).child("Copy").on_click(
+                                move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        for_copy.clone(),
+                                    ))
+                                },
+                            )),
+                    )
+            };
+        body = body
+            .child(snippet(
+                "mcp-copy-claude",
+                "Copy Claude Code command",
+                "Claude Code",
+                claude_command(&exe),
+            ))
+            .child(snippet(
+                "mcp-copy-json",
+                "Copy JSON snippet",
+                "Other assistants (JSON)",
+                json_snippet(&exe),
+            ));
+        if !mcp.allowed_clients.is_empty() {
+            let rows = mcp.allowed_clients.iter().enumerate().map(|(ix, name)| {
+                let name_for_click = name.clone();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(13.))
+                            .child(name.clone()),
+                    )
+                    .child(
+                        small_button(format!("mcp-forget-{ix}"), format!("Remove {name}"))
+                            .child("Remove")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.update_settings(|s| s.mcp.forget(&name_for_click), window, cx)
+                            })),
+                    )
+            });
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .px(px(24.))
+                    .py(px(16.))
+                    .border_t_1()
+                    .border_color(color("border-100"))
+                    .child(label_text("Always allowed"))
+                    .children(rows)
+                    .child(
+                        small_button("mcp-forget-all", "Forget all")
+                            .child("Forget all")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.update_settings(|s| s.mcp.allowed_clients.clear(), window, cx)
+                            })),
+                    ),
+            );
+        }
+        body
     }
 
     // Editor.
@@ -1546,6 +1673,20 @@ impl SettingsView {
     }
 }
 
+/// The AI switch's label.
+const MCP_LABEL: &str = "Let AI assistants control curl-runner studio";
+
+/// The shell command that adds the studio to Claude Code.
+fn claude_command(exe: &str) -> String {
+    format!("claude mcp add curl-runner-studio -- \"{exe}\" mcp")
+}
+
+/// The `mcpServers` entry other assistants take.
+fn json_snippet(exe: &str) -> String {
+    let exe = serde_json::to_string(exe).unwrap_or_default();
+    format!(r#"{{"mcpServers":{{"curl-runner-studio":{{"command":{exe},"args":["mcp"]}}}}}}"#)
+}
+
 /// `Check for team changes` (the Sync board): how often a collection
 /// synced from Cloud asks for teammates' changes. Saves go up at once.
 fn check_every(current: CheckEvery, cx: &mut Context<SettingsView>) -> impl IntoElement {
@@ -1944,6 +2085,104 @@ mod tests {
             Settings::load(state.path()).sync.check,
             CheckEvery::FifteenMinutes
         );
+    }
+
+    fn present(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> bool {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.within("app-settings").try_find(id).is_some()
+        })
+        .unwrap()
+    }
+
+    fn open_general(cx: &mut TestAppContext, window: AnyWindowHandle) {
+        cx.update_window(window, |_, window, cx| {
+            window.press("cmd-,", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+    }
+
+    fn click_in_settings(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.within("app-settings").click(id, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn card_off_shows_only_the_switch(cx: &mut TestAppContext) {
+        let state = tempfile::tempdir().unwrap();
+        let (_dir, window, _ws) = open(cx, state.path());
+        open_general(cx, window);
+        assert!(present(cx, window, "mcp-card"));
+        assert!(present(cx, window, "mcp-enabled"));
+        assert!(shows(
+            cx,
+            window,
+            "Let AI assistants control curl-runner studio"
+        ));
+        for id in ["mcp-copy-claude", "mcp-copy-json", "mcp-forget-all"] {
+            assert!(!present(cx, window, id), "{id}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn card_on_shows_commands_with_this_executable(cx: &mut TestAppContext) {
+        let state = tempfile::tempdir().unwrap();
+        let (_dir, window, ws) = open(cx, state.path());
+        open_general(cx, window);
+        click_in_settings(cx, window, "mcp-enabled");
+        ws.read_with(cx, |ws, _| assert!(ws.settings.mcp.enabled));
+        assert!(Settings::load(state.path()).mcp.enabled);
+        let exe = std::env::current_exe().unwrap().display().to_string();
+        click_in_settings(cx, window, "mcp-copy-claude");
+        let copied = cx.read_from_clipboard().and_then(|c| c.text());
+        assert_eq!(copied, Some(super::claude_command(&exe)));
+        assert!(super::claude_command(&exe).starts_with("claude mcp add curl-runner-studio -- \""));
+        click_in_settings(cx, window, "mcp-copy-json");
+        let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&copied).unwrap();
+        let server = &json["mcpServers"]["curl-runner-studio"];
+        assert_eq!(server["command"], exe.as_str());
+        assert_eq!(server["args"], serde_json::json!(["mcp"]));
+        // No one is remembered yet.
+        assert!(!present(cx, window, "mcp-forget-all"));
+    }
+
+    #[test]
+    fn json_snippet_escapes_the_path() {
+        let v: serde_json::Value =
+            serde_json::from_str(&super::json_snippet("/a \"b\"/c")).unwrap();
+        assert_eq!(
+            v["mcpServers"]["curl-runner-studio"]["command"],
+            "/a \"b\"/c"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn forget_removes_a_client(cx: &mut TestAppContext) {
+        let state = tempfile::tempdir().unwrap();
+        let mut saved = Settings::default();
+        saved.mcp.enabled = true;
+        saved.mcp.allow("Claude Code");
+        saved.mcp.allow("Cursor");
+        saved.save(state.path()).unwrap();
+        let (_dir, window, ws) = open(cx, state.path());
+        open_general(cx, window);
+        assert!(shows(cx, window, "Remove Claude Code"));
+        click_in_settings(cx, window, "mcp-forget-0");
+        ws.read_with(cx, |ws, _| {
+            assert_eq!(ws.settings.mcp.allowed_clients, ["Cursor"])
+        });
+        assert_eq!(Settings::load(state.path()).mcp.allowed_clients, ["Cursor"]);
+        click_in_settings(cx, window, "mcp-forget-all");
+        ws.read_with(cx, |ws, _| {
+            assert!(ws.settings.mcp.allowed_clients.is_empty())
+        });
+        assert!(!present(cx, window, "mcp-forget-all"));
     }
 
     #[gpui_kit::test]

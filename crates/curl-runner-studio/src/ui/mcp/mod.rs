@@ -166,6 +166,7 @@ pub fn init(
 /// serving, which closes every connection and drops the queue, and closes
 /// the approval prompt.
 pub fn apply_settings(settings: &McpSettings, cx: &mut App) {
+    let before = approved_count(cx);
     let Some(h) = host(cx) else { return };
     h.settings = settings.clone();
     match (settings.enabled, h.server.is_some()) {
@@ -176,11 +177,10 @@ pub fn apply_settings(settings: &McpSettings, cx: &mut App) {
         }
         _ => {}
     }
+    badge_changed(before, cx);
 }
 
 /// Connections the user approved (the title bar's badge).
-// The badge arrives with Task 7.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn approved_count(cx: &App) -> usize {
     cx.try_global::<McpHost>().map_or(0, |h| {
         h.connections
@@ -188,6 +188,22 @@ pub fn approved_count(cx: &App) -> usize {
             .filter(|c| matches!(c.state, ConnState::Approved { .. }))
             .count()
     })
+}
+
+/// Redraws the workspace (its title bar's badge) after `before` approved
+/// connections became a different number.
+fn badge_changed(before: usize, cx: &mut App) {
+    if approved_count(cx) == before {
+        return;
+    }
+    let Some(h) = cx.try_global::<McpHost>() else {
+        return;
+    };
+    let (ws, window) = (h.workspace.clone(), h.window);
+    // May run inside a workspace update.
+    cx.defer(move |cx| {
+        let _ = window.update(cx, |_, _, cx| ws.update(cx, |_, cx| cx.notify()));
+    });
 }
 
 fn host(cx: &mut App) -> Option<&mut McpHost> {
@@ -238,6 +254,7 @@ fn start(cx: &mut App) {
 }
 
 fn handle(generation: u64, event: Event, cx: &mut App) {
+    let before = approved_count(cx);
     let Some(h) = host(cx) else { return };
     if h.generation != generation {
         return;
@@ -260,6 +277,7 @@ fn handle(generation: u64, event: Event, cx: &mut App) {
             schedule_pump(cx);
         }
     }
+    badge_changed(before, cx);
 }
 
 impl McpHost {
@@ -270,6 +288,7 @@ impl McpHost {
     /// `token` is the server generation the prompt was raised under: an
     /// answer from an older server (connection ids restart) is ignored.
     pub fn resolve_approval(token: u64, conn: u64, decision: Decision, cx: &mut App) {
+        let before = approved_count(cx);
         let Some(h) = host(cx).filter(|h| h.generation == token) else {
             return;
         };
@@ -305,6 +324,7 @@ impl McpHost {
             }
         }
         approval::settled(token, conn, cx);
+        badge_changed(before, cx);
     }
 
     fn on_line(&mut self, conn: u64, line: &str) -> After {
@@ -620,7 +640,7 @@ mod tests {
     use crate::model::settings::{McpSettings, Settings};
     use crate::ui::state::StateStore;
     use crate::ui::workspace::{Workspace, test_backend, test_secrets};
-    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{
         AnyWindowHandle, AppContext as _, Bounds, Entity, Point, TestAppContext, WindowBounds,
         WindowOptions, px, size,
@@ -790,6 +810,33 @@ mod tests {
         })
         .unwrap();
         cx.run_until_parked();
+    }
+
+    fn badge(cx: &mut TestAppContext, f: &Fixture) -> bool {
+        cx.update_window(f.window, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find("title-ai").is_some()
+                && window.try_find_by_label("AI connected").is_some()
+        })
+        .unwrap()
+    }
+
+    #[gpui_kit::test]
+    fn badge_shows_only_with_an_approved_client(cx: &mut TestAppContext) {
+        let f = open(cx, remembered());
+        set_enabled(cx, &f, true);
+        assert!(!badge(cx, &f), "no one connected");
+        initialize(cx, 1, "Someone Else");
+        assert!(!badge(cx, &f), "waiting for approval");
+        click(cx, &f, "mcp-allow-once");
+        cx.run_until_parked();
+        assert!(badge(cx, &f), "approved");
+        inject(cx, Event::Closed { conn: 1 });
+        assert!(!badge(cx, &f), "gone with the connection");
+        initialize(cx, 2, CLIENT);
+        assert!(badge(cx, &f), "remembered clients are approved at once");
+        set_enabled(cx, &f, false);
+        assert!(!badge(cx, &f), "turning it off closes them");
     }
 
     #[gpui_kit::test]

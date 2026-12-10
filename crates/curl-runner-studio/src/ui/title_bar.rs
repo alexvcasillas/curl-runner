@@ -5,6 +5,7 @@ use super::app::{TITLE_BAR_HEIGHT, mono_font};
 use super::color;
 use super::icons::{self, glyph};
 use super::inspector::env_label;
+use super::settings_view::AppPage;
 use super::workspace::Workspace;
 use crate::model::run::RunTarget;
 use gpui_kit::component::TitleBar;
@@ -87,7 +88,8 @@ impl Workspace {
                             .child(collection)
                             .children(self.render_shared_by_pill())
                             .children(self.render_shared_pill(cx))
-                            .children(self.render_offline_pill()),
+                            .children(self.render_offline_pill())
+                            .children(self.render_ai_pill(cx)),
                     ),
             )
             .child(self.render_search_button(cx))
@@ -158,6 +160,25 @@ impl Workspace {
                 "warning-border",
             )
             .bg(color("warning-subtle"))
+            .test_support()
+        })
+    }
+
+    /// `AI connected`, while an assistant is approved. Opens Settings ›
+    /// General, where it can be turned off.
+    fn render_ai_pill(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        (super::mcp::approved_count(cx) > 0).then(|| {
+            pill(
+                "title-ai",
+                "AI connected".into(),
+                "text-secondary",
+                "border-200",
+            )
+            .cursor_pointer()
+            .hover(|s| s.bg(color("surface-100")))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.open_app_settings(AppPage::General, window, cx)
+            }))
             .test_support()
         })
     }

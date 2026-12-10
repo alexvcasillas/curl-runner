@@ -90,8 +90,6 @@ impl McpSettings {
     }
 
     /// Drops `client` from the always-allowed list.
-    // The Settings card's Remove calls it (Task 7).
-    #[allow(dead_code)]
     pub fn forget(&mut self, client: &str) {
         self.allowed_clients.retain(|c| c != client);
     }
