@@ -214,6 +214,8 @@ pub struct Workspace {
     /// The server a restricted link's sign-in was started with: its
     /// callback opens `pending_link`.
     pub(super) link_sign_in: Option<String>,
+    /// An AI assistant's sign-in, from its start until its tool lets go.
+    pub(super) assistant_sign_in: Option<super::sign_in::AssistantSignIn>,
     /// The open collection's share record joined with its copy here, when
     /// it is a received copy the server still records.
     pub(super) received: Option<crate::model::received::ReceivedCopy>,
@@ -370,6 +372,7 @@ impl Workspace {
             _open_shared_events: None,
             pending_link: None,
             link_sign_in: None,
+            assistant_sign_in: None,
             received: None,
             received_all: Vec::new(),
             update_checks: HashMap::new(),

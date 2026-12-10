@@ -1725,6 +1725,25 @@ impl Workspace {
         .detach();
     }
 
+    /// A callback's outcome, for the AI assistant's `sign_in` waiting on it
+    /// (not a restricted link's, nor a foreign callback).
+    fn note_assistant_sign_in(&mut self, server: &str, result: &Result<(), BackendError>) {
+        use crate::ui::sign_in::{AssistantSignIn, sign_in_error};
+        if self.assistant_sign_in != Some(AssistantSignIn::Waiting)
+            || self.link_sign_in.as_deref() == Some(server)
+        {
+            return;
+        }
+        self.assistant_sign_in = match result {
+            Ok(()) if self.backend.server().url().trim_end_matches('/') == server => {
+                Some(AssistantSignIn::Signed)
+            }
+            Err(BackendError::Invalid(text)) if text == FOREIGN_CALLBACK => return,
+            Err(e) => Some(AssistantSignIn::Failed(sign_in_error(e))),
+            Ok(()) => return,
+        };
+    }
+
     fn sign_in_completed(
         &mut self,
         server: &str,
@@ -1732,6 +1751,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.note_assistant_sign_in(server, &result);
         // A restricted link waited for this server's sign-in. It opens only
         // on success with its dialog still up; refused, or the dialog gone
         // (closed, Esc), the link is forgotten, so no later sign-in to that

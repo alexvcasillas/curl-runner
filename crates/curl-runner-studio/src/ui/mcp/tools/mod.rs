@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+mod app;
 #[cfg(feature = "server")]
 mod cloud;
 mod files;
@@ -30,7 +31,13 @@ pub fn tools() -> &'static [(ToolSpec, ToolFn)] {
 }
 
 fn all() -> Vec<(ToolSpec, ToolFn)> {
-    let tools = [status::tools(), files::tools(), running::tools()].concat();
+    let tools = [
+        status::tools(),
+        files::tools(),
+        running::tools(),
+        app::tools(),
+    ]
+    .concat();
     #[cfg(feature = "server")]
     let tools = [tools, sync::tools(), cloud::tools()].concat();
     #[cfg(any(test, feature = "mcp-controls"))]
