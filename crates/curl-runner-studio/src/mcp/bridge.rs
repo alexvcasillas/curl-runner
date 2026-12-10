@@ -7,6 +7,8 @@ use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -16,6 +18,8 @@ const BUNDLE_ID: &str = "com.curl-runner.studio";
 const PROCESS_NAME: &str = "curl-runner-studio";
 const RETRY_EVERY: Duration = Duration::from_millis(200);
 const GIVE_UP_AFTER: Duration = Duration::from_secs(10);
+/// An app that's already up has its socket by now unless the switch is off.
+const RUNNING_GRACE: Duration = Duration::from_secs(1);
 
 /// Why the bridge couldn't reach the studio.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,9 +27,6 @@ pub enum BridgeError {
     NotInstalled,
     SettingOff,
     TimedOut,
-    // Not reported yet: the bridge exits quietly when the studio closes the
-    // socket first.
-    #[allow(dead_code)]
     Closed,
 }
 
@@ -101,33 +102,56 @@ impl App for SystemApp {
     }
 
     fn running(&self) -> bool {
+        // The bridge is the same binary, so pgrep always lists it too.
         Command::new("pgrep")
             .args(["-x", PROCESS_NAME])
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
+            .output()
+            .is_ok_and(|o| others_running(&String::from_utf8_lossy(&o.stdout), std::process::id()))
     }
 }
 
-fn connect(base: &Path, app: &dyn App) -> Result<UnixStream, BridgeError> {
-    connect_within(base, app, RETRY_EVERY, GIVE_UP_AFTER)
+/// Whether pgrep's pid list names a process other than `own`.
+fn others_running(pgrep_stdout: &str, own: u32) -> bool {
+    pgrep_stdout
+        .lines()
+        .filter_map(|l| l.trim().parse::<u32>().ok())
+        .any(|pid| pid != own)
 }
 
-fn connect_within(
-    base: &Path,
-    app: &dyn App,
+/// How long the bridge polls for the socket: after launching the app, or when
+/// it was already running.
+struct Waits {
     every: Duration,
-    limit: Duration,
-) -> Result<UnixStream, BridgeError> {
+    launched: Duration,
+    running: Duration,
+}
+
+fn connect(base: &Path, app: &dyn App) -> Result<UnixStream, BridgeError> {
+    connect_within(
+        base,
+        app,
+        Waits {
+            every: RETRY_EVERY,
+            launched: GIVE_UP_AFTER,
+            running: RUNNING_GRACE,
+        },
+    )
+}
+
+fn connect_within(base: &Path, app: &dyn App, waits: Waits) -> Result<UnixStream, BridgeError> {
     let path = socket_path(base);
     if let Ok(s) = UnixStream::connect(&path) {
         return Ok(s);
     }
-    if !app.launch() {
+    let limit = if app.running() {
+        waits.running
+    } else if app.launch() {
+        waits.launched
+    } else {
         return Err(BridgeError::NotInstalled);
-    }
+    };
     let start = Instant::now();
     loop {
         if let Ok(s) = UnixStream::connect(&path) {
@@ -140,18 +164,21 @@ fn connect_within(
                 BridgeError::TimedOut
             });
         }
-        thread::sleep(every);
+        thread::sleep(waits.every);
     }
 }
 
 /// Copies `input` to the socket and the socket to `output` until the socket
 /// closes. End of input only half-closes, so pending replies still arrive.
+/// The socket closing before the input ends is [`BridgeError::Closed`].
 pub fn pipe(
     mut input: impl Read + Send + 'static,
     mut output: impl Write,
     stream: UnixStream,
 ) -> io::Result<()> {
     let mut tx = stream.try_clone()?;
+    let input_done = Arc::new(AtomicBool::new(false));
+    let done = Arc::clone(&input_done);
     thread::spawn(move || {
         let mut buf = [0u8; 8192];
         loop {
@@ -164,13 +191,16 @@ pub fn pipe(
                 }
             }
         }
+        // Set before the half-close, so the studio's reply EOF sees it.
+        done.store(true, Ordering::SeqCst);
         let _ = tx.shutdown(std::net::Shutdown::Write);
     });
     let mut rx = stream;
     let mut buf = [0u8; 8192];
     loop {
         match rx.read(&mut buf) {
-            Ok(0) => return Ok(()),
+            Ok(0) if input_done.load(Ordering::SeqCst) => return Ok(()),
+            Ok(0) => return Err(io::Error::other(BridgeError::Closed)),
             Ok(n) => {
                 output.write_all(&buf[..n])?;
                 output.flush()?;
@@ -209,6 +239,9 @@ mod tests {
         let mut line = String::new();
         r.read_line(&mut line).unwrap();
         assert_eq!(line, "x\n");
+        // The bridge half-closes once its input ends.
+        line.clear();
+        assert_eq!(r.read_line(&mut line).unwrap(), 0);
         (&peer).write_all(b"y\n").unwrap();
         drop(r);
         drop(peer);
@@ -223,7 +256,17 @@ mod tests {
         let (pr, _pw) = UnixStream::pair().unwrap();
         let h = thread::spawn(move || pipe(pr, Sink::default(), ours));
         drop(peer);
-        h.join().unwrap().unwrap();
+        let err = h.join().unwrap().unwrap_err();
+        assert_eq!(err.to_string(), "curl-runner studio closed the connection");
+    }
+
+    #[test]
+    fn pgrep_output_ignores_our_own_pid() {
+        assert!(!others_running("", 42));
+        assert!(!others_running("42\n", 42));
+        assert!(others_running("42\n77\n", 42));
+        assert!(others_running("77\n", 42));
+        assert!(!others_running("junk\n", 42));
     }
 
     #[test]
@@ -246,12 +289,15 @@ mod tests {
         );
     }
 
+    #[derive(Default)]
     struct Fake {
         launches: bool,
         up: bool,
+        launched: std::cell::Cell<u32>,
     }
     impl App for Fake {
         fn launch(&self) -> bool {
+            self.launched.set(self.launched.get() + 1);
             self.launches
         }
         fn running(&self) -> bool {
@@ -263,9 +309,38 @@ mod tests {
         connect_within(
             base,
             app,
-            Duration::from_millis(5),
-            Duration::from_millis(30),
+            Waits {
+                every: Duration::from_millis(5),
+                launched: Duration::from_millis(30),
+                running: Duration::from_millis(30),
+            },
         )
+    }
+
+    #[test]
+    fn running_app_without_socket_is_not_relaunched_and_answers_fast() {
+        let dir = std::env::temp_dir().join(format!("cr-bridge-up-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let app = Fake {
+            launches: true,
+            up: true,
+            ..Fake::default()
+        };
+        let start = Instant::now();
+        let err = connect_within(
+            &dir,
+            &app,
+            Waits {
+                every: Duration::from_millis(5),
+                launched: Duration::from_secs(5),
+                running: Duration::from_millis(30),
+            },
+        )
+        .err();
+        assert_eq!(err, Some(BridgeError::SettingOff));
+        assert_eq!(app.launched.get(), 0);
+        assert!(start.elapsed() < Duration::from_secs(2));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -273,38 +348,24 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("cr-bridge-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let err = |a: Fake| quick(&dir, &a).err();
-        assert_eq!(
-            err(Fake {
-                launches: false,
-                up: false
-            }),
-            Some(BridgeError::NotInstalled)
-        );
+        assert_eq!(err(Fake::default()), Some(BridgeError::NotInstalled));
         assert_eq!(
             err(Fake {
                 launches: true,
-                up: true
+                up: true,
+                ..Fake::default()
             }),
             Some(BridgeError::SettingOff)
         );
         assert_eq!(
             err(Fake {
                 launches: true,
-                up: false
+                ..Fake::default()
             }),
             Some(BridgeError::TimedOut)
         );
         let _l = std::os::unix::net::UnixListener::bind(socket_path(&dir)).unwrap();
-        assert!(
-            quick(
-                &dir,
-                &Fake {
-                    launches: false,
-                    up: false
-                }
-            )
-            .is_ok()
-        );
+        assert!(quick(&dir, &Fake::default()).is_ok());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
