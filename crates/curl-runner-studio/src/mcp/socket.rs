@@ -23,6 +23,13 @@ const LOCAL_PEERPID: libc::c_int = 0x002;
 
 const ACCEPT_POLL: Duration = Duration::from_millis(100);
 
+/// `<home>/Library/Application Support/curl-runner-studio`: where the studio
+/// keeps its state and the MCP socket.
+pub fn app_support_dir(home: impl Into<PathBuf>) -> PathBuf {
+    home.into()
+        .join("Library/Application Support/curl-runner-studio")
+}
+
 /// The socket file inside the studio's state directory.
 pub fn socket_path(base: &Path) -> PathBuf {
     base.join("mcp.sock")

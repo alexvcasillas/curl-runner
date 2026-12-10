@@ -19,6 +19,9 @@ mod ui;
 
 #[cfg(target_os = "macos")]
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("mcp") {
+        std::process::exit(mcp::bridge::run(&mcp::bridge::base_dir()));
+    }
     ui::run();
 }
 
