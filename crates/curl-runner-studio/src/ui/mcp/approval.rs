@@ -163,6 +163,9 @@ fn open(token: u64, conn: u64, cx: &mut App) {
         }),
         is_resizable: false,
         is_minimizable: false,
+        // Above the workspace, which clicking must not put in front of a
+        // question whose clock is running.
+        kind: WindowKind::PopUp,
         focus: true,
         ..Default::default()
     };

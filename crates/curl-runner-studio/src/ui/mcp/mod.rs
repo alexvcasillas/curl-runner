@@ -137,6 +137,21 @@ pub fn init(
         sent: Vec::new(),
     });
     apply_settings(settings, cx);
+    // Nothing to control without the workspace window: stop serving and
+    // close any prompt, so the app's last-window rule can quit.
+    cx.on_window_closed(|cx, _| {
+        let Some(window) = host(cx).map(|h| h.window) else {
+            return;
+        };
+        if cx.windows().contains(&window) {
+            return;
+        }
+        if let Some(h) = host(cx) {
+            h.stop();
+        }
+        approval::dismiss(cx);
+    })
+    .detach();
     // Quitting removes the socket file.
     cx.on_app_quit(|cx| {
         if let Some(h) = host(cx) {
@@ -1461,5 +1476,20 @@ mod tests {
         assert_eq!(state(cx, 1), Some(ConnState::Closed));
         assert_eq!(answers(cx)[0].1["error"]["code"], -32001);
         assert_eq!(windows(cx), 1);
+    }
+
+    #[gpui_kit::test]
+    fn closing_the_workspace_closes_the_prompt(cx: &mut TestAppContext) {
+        let f = open(cx, McpSettings::default());
+        set_enabled(cx, &f, true);
+        initialize(cx, 1, CLIENT);
+        assert_eq!(windows(cx), 2);
+        cx.update_window(f.window, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(windows(cx), 0, "no window keeps the app alive");
+        assert_eq!(state(cx, 1), None, "the connection is dropped");
+        assert!(!cx.read(McpHost::serving));
+        assert!(!f.socket_exists());
     }
 }
