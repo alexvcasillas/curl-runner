@@ -1,10 +1,17 @@
 //! The tools MCP clients can call: one static list, in `tools/list` order.
 
-use super::ToolFn;
-use crate::mcp::protocol::ToolSpec;
+use super::{ToolFn, ToolOutcome};
+use crate::mcp::protocol::{ToolResult, ToolSpec};
+use serde_json::Value;
 use std::sync::OnceLock;
 
+mod files;
 mod status;
+#[cfg(test)]
+mod testkit;
+
+/// What a tool says once the window it works in is gone.
+const CLOSED: &str = "curl-runner studio's window is closed";
 
 /// Every tool, built once.
 pub fn tools() -> &'static [(ToolSpec, ToolFn)] {
@@ -13,12 +20,32 @@ pub fn tools() -> &'static [(ToolSpec, ToolFn)] {
 }
 
 fn all() -> Vec<(ToolSpec, ToolFn)> {
-    let tools = status::tools();
+    let tools = [status::tools(), files::tools()].concat();
     #[cfg(any(test, feature = "mcp-controls"))]
     let tools = [tools, super::controls::tools()].concat();
     #[cfg(test)]
     let tools = [tools, testing::tools()].concat();
     tools
+}
+
+fn done(result: Result<Value, String>) -> ToolOutcome {
+    ToolOutcome::Done(into_result(result))
+}
+
+fn into_result(result: Result<Value, String>) -> ToolResult {
+    match result {
+        Ok(v) => ToolResult::Ok(v),
+        Err(e) => ToolResult::Error(e),
+    }
+}
+
+/// A string argument that must be there.
+fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("{key} must be a non-empty string"))
 }
 
 /// Tools that exercise the host: `__echo` answers at once, `__wait` after

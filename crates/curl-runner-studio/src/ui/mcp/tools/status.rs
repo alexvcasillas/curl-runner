@@ -7,6 +7,13 @@
 mod tests;
 
 use super::super::{ToolFn, ToolOutcome};
+#[cfg(any(test, feature = "server", feature = "mcp-controls"))]
+use super::CLOSED;
+use super::done;
+#[cfg(feature = "server")]
+use super::into_result;
+#[cfg(feature = "server")]
+use super::str_arg;
 use crate::mcp::protocol::{ToolResult, ToolSpec};
 use crate::model::shared_copy::{STATE_FOLDER_TEXT, holds_studio_state};
 use crate::ui::collection_settings::keychain_holders;
@@ -16,8 +23,6 @@ use gpui_kit::{App, Context, Window};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-#[cfg(any(test, feature = "server", feature = "mcp-controls"))]
-const CLOSED: &str = "curl-runner studio's window is closed";
 /// The settings page's own words: the name is the folder's.
 const NAME_IS_FOLDER: &str = "The collection is the folder: rename or move it in Finder.";
 
@@ -83,17 +88,6 @@ pub fn tools() -> Vec<(ToolSpec, ToolFn)> {
     #[cfg(feature = "server")]
     tools.extend(server::tools());
     tools
-}
-
-fn done(result: Result<Value, String>) -> ToolOutcome {
-    ToolOutcome::Done(into_result(result))
-}
-
-fn into_result(result: Result<Value, String>) -> ToolResult {
-    match result {
-        Ok(v) => ToolResult::Ok(v),
-        Err(e) => ToolResult::Error(e),
-    }
 }
 
 fn studio_status(
@@ -221,16 +215,6 @@ fn folder_arg(args: &Value) -> Result<PathBuf, String> {
         return Err(format!("{text}: give the folder's path without \"..\"."));
     }
     Ok(path)
-}
-
-/// A string argument that must be there.
-#[cfg_attr(not(feature = "server"), allow(dead_code))]
-fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
-    args.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| format!("{key} must be a non-empty string"))
 }
 
 /// Switching collections asks about unsaved edits first; a tool can't

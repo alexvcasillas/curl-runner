@@ -6,8 +6,6 @@ use std::path::{Component, Path, PathBuf};
 /// `rel` inside `root`, as a path under `root`'s canonical form. Refuses
 /// absolute paths, `..`, and paths whose canonical form leaves the root; a
 /// path that doesn't exist yet is checked by its nearest existing parent.
-// The file tools (Task 10) use it; tests already do.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
     let rel_path = Path::new(rel);
     if rel.trim().is_empty() {

@@ -72,6 +72,9 @@ pub(super) struct EditorTab {
     _cursor: Subscription,
 }
 
+/// Why a save waits while a received copy's update is applied.
+const SAVE_WHILE_UPDATING: &str = "Can't save while the update is applied. Save again in a moment.";
+
 /// Quiet time after the last keystroke before the file is re-diagnosed.
 const DIAGNOSE_DELAY: Duration = Duration::from_millis(150);
 
@@ -1179,33 +1182,48 @@ impl Workspace {
 
     /// Saves tab `ix`; reports and returns `false` on failure.
     pub(super) fn save(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.state.collection.is_none() {
+            return false;
+        }
+        match self.save_tab(ix, window, cx) {
+            Ok(()) => true,
+            Err(text) if text == SAVE_WHILE_UPDATING => {
+                #[cfg(test)]
+                self.toasts.push(text.clone());
+                crate::ui::workspace::push_toast(window, Notification::info(text), cx);
+                false
+            }
+            Err(e) => {
+                notify_error(e, window, cx);
+                false
+            }
+        }
+    }
+
+    /// Saves tab `ix` (⌘S, and the MCP tools), or says why not.
+    pub(in crate::ui) fn save_tab(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         // The open copy's folder is being swapped for a new version: a
         // write now lands in the folder moving aside and is lost. The tab
         // stays unsaved; saving again after the update keeps the edit.
         if self.updating_open_copy() {
-            let text = "Can't save while the update is applied. Save again in a moment.";
-            #[cfg(test)]
-            self.toasts.push(text.into());
-            crate::ui::workspace::push_toast(window, Notification::info(text), cx);
-            return false;
+            return Err(SAVE_WHILE_UPDATING.into());
         }
         let Some(collection) = &mut self.state.collection else {
-            return false;
+            return Err("No collection is open.".into());
         };
         let doc = &mut self.state.open[ix];
-        if let Err(e) = doc.save(&collection.root) {
-            notify_error(
-                format!("Couldn't save {}: {e}", doc.rel_path.display()),
-                window,
-                cx,
-            );
-            return false;
-        }
+        doc.save(&collection.root)
+            .map_err(|e| format!("Couldn't save {}: {e}", doc.rel_path.display()))?;
         // The method badge may have changed.
         collection.refresh();
         self.mark_changed(window, cx);
         cx.notify();
-        true
+        Ok(())
     }
 
     /// The open collection is a received copy whose update is being
