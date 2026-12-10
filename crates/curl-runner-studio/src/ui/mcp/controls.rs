@@ -169,6 +169,15 @@ async fn click_then_look(args: &Value, cx: &mut AsyncWindowContext) -> Result<Va
     Ok(out)
 }
 
+/// `studio_status`'s view of the windows, from a fresh frame: the names
+/// `ui_*` tools take and whether a system dialog holds the keyboard.
+pub(super) fn open_windows(window: &mut Window, cx: &mut App) -> Value {
+    render_frame(window, cx);
+    let windows = elements::window_names(&snapshots(window));
+    window.refresh();
+    json!({"windows": windows, "system_dialog_open": system_dialog_open(cx)})
+}
+
 fn into_result(result: Result<Value, String>) -> ToolResult {
     match result {
         Ok(v) => ToolResult::Ok(v),

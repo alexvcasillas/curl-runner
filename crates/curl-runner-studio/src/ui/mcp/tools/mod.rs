@@ -4,6 +4,8 @@ use super::ToolFn;
 use crate::mcp::protocol::ToolSpec;
 use std::sync::OnceLock;
 
+mod status;
+
 /// Every tool, built once.
 pub fn tools() -> &'static [(ToolSpec, ToolFn)] {
     static TOOLS: OnceLock<Vec<(ToolSpec, ToolFn)>> = OnceLock::new();
@@ -11,7 +13,7 @@ pub fn tools() -> &'static [(ToolSpec, ToolFn)] {
 }
 
 fn all() -> Vec<(ToolSpec, ToolFn)> {
-    let tools = Vec::new();
+    let tools = status::tools();
     #[cfg(any(test, feature = "mcp-controls"))]
     let tools = [tools, super::controls::tools()].concat();
     #[cfg(test)]

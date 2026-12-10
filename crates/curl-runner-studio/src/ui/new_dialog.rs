@@ -416,21 +416,11 @@ impl NewDialog {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let dir = self.picked.clone().ok_or("Choose an empty folder.")?;
-        match is_empty_dir(&dir) {
-            Ok(true) => {}
-            Ok(false) => {
-                return Err(format!(
-                    "{} isn't empty. Choose an empty folder, or open it with Open folder.",
-                    display_path(&dir)
-                ));
-            }
-            Err(e) => return Err(format!("Couldn't read {}: {e}", display_path(&dir))),
-        }
-        let text = request_template("First request", "GET", "https://api.example.com");
+        let (file, text) = starter_collection(&dir)?;
         window.close_dialog(cx);
         self.ws
             .update(cx, |ws, cx| {
-                ws.create_collection(dir, STARTER_FILE.into(), text, window, cx)
+                ws.create_collection(dir, file, text, window, cx)
             })
             .ok();
         Ok(())
@@ -1006,6 +996,23 @@ pub(super) fn folder_label(collection: &str, folder: &Path) -> SharedString {
 }
 
 /// An empty folder, ignoring the `.DS_Store` Finder leaves behind.
+/// A new collection's first file and its text, once `dir` is checked
+/// empty (New Collection's Create, and the MCP tool).
+pub(super) fn starter_collection(dir: &Path) -> Result<(PathBuf, String), String> {
+    match is_empty_dir(dir) {
+        Ok(true) => {}
+        Ok(false) => {
+            return Err(format!(
+                "{} isn't empty. Choose an empty folder, or open it with Open folder.",
+                display_path(dir)
+            ));
+        }
+        Err(e) => return Err(format!("Couldn't read {}: {e}", display_path(dir))),
+    }
+    let text = request_template("First request", "GET", "https://api.example.com");
+    Ok((STARTER_FILE.into(), text))
+}
+
 fn is_empty_dir(dir: &Path) -> io::Result<bool> {
     for entry in std::fs::read_dir(dir)? {
         if entry?.file_name() != ".DS_Store" {

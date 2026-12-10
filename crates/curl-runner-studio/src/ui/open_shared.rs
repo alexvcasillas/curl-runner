@@ -222,14 +222,60 @@ impl OpenSharedView {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "server"))]
     pub fn step(&self) -> Step {
         self.step
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "server"))]
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+
+    /// Resolving the link or adding the copy: `Open link` and `Add` wait.
+    #[cfg(feature = "server")]
+    pub(super) fn busy(&self) -> bool {
+        self.busy
+    }
+
+    /// The share the link opens, once resolved.
+    #[cfg(feature = "server")]
+    pub(super) fn shared(&self) -> Option<&SharedCollection> {
+        self.shared.as_ref()
+    }
+
+    /// This studio's copy of the share, when it has one (`Open it`).
+    #[cfg(feature = "server")]
+    pub(super) fn existing(&self) -> Option<&Path> {
+        self.existing.as_deref()
+    }
+
+    /// A restricted link's server, to sign in to first.
+    #[cfg(feature = "server")]
+    pub(super) fn needs_sign_in(&self) -> Option<&ShareLink> {
+        self.sign_in_for.as_ref()
+    }
+
+    /// The variables the form asks for; locked ones (the owner's) are
+    /// left out.
+    #[cfg(feature = "server")]
+    pub(super) fn inputs(&self) -> Vec<String> {
+        self.fields
+            .iter()
+            .filter(|f| !f.locked())
+            .map(|f| f.var.name.clone())
+            .collect()
+    }
+
+    /// The required variables still empty: what keeps Add waiting.
+    #[cfg(feature = "server")]
+    pub(super) fn missing(&self, cx: &App) -> Vec<String> {
+        self.fields
+            .iter()
+            .filter(|f| f.var.required && !f.locked())
+            .filter(|f| f.input.read(cx).value().trim().is_empty())
+            .map(|f| f.var.name.clone())
+            .collect()
     }
 
     /// Each field's variable name and whether it is masked.
@@ -588,7 +634,7 @@ impl OpenSharedView {
     }
 
     /// `Open it`, for a share already in this studio.
-    fn open_existing(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn open_existing(&mut self, cx: &mut Context<Self>) {
         if let Some(root) = self.existing.clone() {
             cx.emit(OpenSharedEvent::Open(root));
         }
