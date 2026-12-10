@@ -1,5 +1,44 @@
 # @curl-runner/cli
 
+## 2.15.1
+
+### Patch Changes
+
+- [#269](https://github.com/alexvcasillas/curl-runner/pull/269) [`8748337`](https://github.com/alexvcasillas/curl-runner/commit/874833788d510aa254331d858756b5aa3c829005) Thanks [@alexvcasillas](https://github.com/alexvcasillas)! - **Received collections are tracked per server**
+  
+  The studio now tells shared links apart by server and token, not token alone.
+  
+  - **Fixed:** a link from another server that reuses a token your studio already knows no longer replaces your existing copy's record or sends its updates to that copy. Copies added with earlier versions keep working.
+
+- [#270](https://github.com/alexvcasillas/curl-runner/pull/270) [`93f0b59`](https://github.com/alexvcasillas/curl-runner/commit/93f0b5938dde793336880fd17d7b85324c873e95) Thanks [@alexvcasillas](https://github.com/alexvcasillas)! - **Safer updates of shared collections in the studio**
+  
+  Updating a received collection to a teammate's new version no longer risks losing an edit or leaving a half-done folder behind.
+  
+  - **Fixed:** saving while an update is being applied is held: the tab stays unsaved and saving again a moment later keeps the edit. Before, the save went into the folder being replaced.
+  - **Fixed:** if the studio quit in the middle of an update, it puts your copy back on the next launch and clears the leftover hidden folders.
+  - **Fixed:** a version you just updated to is no longer offered again.
+  - **Improved:** **Duplicate to my workspace** copies files in the background, so a large collection doesn't freeze the window.
+
+- [#264](https://github.com/alexvcasillas/curl-runner/pull/264) [`42785ea`](https://github.com/alexvcasillas/curl-runner/commit/42785ea8e5df77387c1ca52cdc818aad5a5efbe5) Thanks [@alexvcasillas](https://github.com/alexvcasillas)! - **Shared links open faster in the studio**
+  
+  Opening a shared collection link no longer downloads the whole collection just to show its card.
+  
+  - **Improved:** the link's card now carries the collection's inputs and top folders, so the studio fetches only the card. Older servers still work: the studio falls back to the snapshot.
+
+- [#263](https://github.com/alexvcasillas/curl-runner/pull/263) [`ade83a3`](https://github.com/alexvcasillas/curl-runner/commit/ade83a3437444bafc505bf1666378d8cd5fe752e) Thanks [@alexvcasillas](https://github.com/alexvcasillas)! - **Studio sign-in checks where the callback came from**
+  
+  The studio only finishes a browser sign-in that it started itself.
+  
+  - **Fixed:** each sign-in now carries a random `state` that the dashboard sends back with the `curl-runner://` link. The studio turns down links with a missing or different `state`, so a page can't sign your studio in to another account while a sign-in is pending. Self-hosted servers need the dashboard from this release for studio sign-in.
+
+- [#266](https://github.com/alexvcasillas/curl-runner/pull/266) [`1e270be`](https://github.com/alexvcasillas/curl-runner/commit/1e270be62f088ccccd6664c652fbbd7a23392703) Thanks [@alexvcasillas](https://github.com/alexvcasillas)! - **Studio sync handles deletions, odd file names and big files**
+  
+  Fixes from an end-to-end run of two-way sync with two teammates against a real server.
+  
+  - **Fixed:** deleting a file a teammate had changed on the server now shows a conflict, so you choose between your deletion and their edit. Before, their copy came back without asking.
+  - **Fixed:** a file the server can't store (a name with `:` or `?`, `con.yaml`, a folder ending in a space, a NUL byte) now stays local and the rest of the collection syncs. Before, one such file stopped every sync.
+  - **Fixed:** a synced file that grows past 1 MB stays local instead of turning into a conflict that couldn't be resolved.
+
 ## 2.15.0
 
 ### Minor Changes
