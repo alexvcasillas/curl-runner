@@ -26,7 +26,6 @@ use crate::ui::runs::FileRun;
 use crate::ui::settings_kit::MASK;
 use crate::ui::workspace::{Workspace, edit_notes};
 use curl_runner_core::model::{ExecutionResult, Json};
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::{AppContext as _, Context, Window};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -34,6 +33,8 @@ use std::path::{Path, PathBuf};
 /// A result's body is cut here; `total_bytes` says how long it was.
 const BODY_LIMIT: usize = 64 * 1024;
 const RUNNING: &str = "A run is in progress: wait for it, or stop it in the studio.";
+const SUPERSEDED: &str = "The run ended and another began before its results were read: \
+                          see history for them.";
 
 pub fn tools() -> Vec<(ToolSpec, ToolFn)> {
     let spec = |name, description, schema: Value| ToolSpec {
@@ -132,26 +133,32 @@ fn run(
         Ok(t) => t,
         Err(e) => return done(Err(e)),
     };
-    // A collection run shows its screen, which takes focus: a dialog that
-    // is up keeps it.
-    let dialog_focus = window
-        .has_active_dialog(cx)
-        .then(|| window.focused(cx))
-        .flatten();
-    ws.run(target.clone(), window, cx);
-    if let Some(focus) = dialog_focus {
+    // A collection run switches to its screen, as Run does, unless a
+    // settings page is up: switching would close it (and an unsaved
+    // drawer), so the run fills behind it. Either way the focus stays
+    // where the user had it.
+    let show = !(ws.settings_shown() || ws.app_settings_shown());
+    let focus = window.focused(cx);
+    ws.run_showing(target.clone(), show, window, cx);
+    if let Some(focus) = focus {
         focus.focus(window, cx);
     }
     if ws.runs.active.is_none() {
         return done(Err(not_started(ws, &target)));
     }
+    let seq = ws.runs.seq();
     let deadline = cx.background_executor().now() + super::super::timeout(args);
     ToolOutcome::Wait(cx.spawn_in(window, async move |this, cx| {
         into_result(
             until(&this, deadline, cx, |ws, _, _| {
-                ws.runs.active.is_none().then(|| run_json(ws, &target))
+                if ws.runs.seq() != seq {
+                    // Ended, and another run began before this looked.
+                    return Some(Err(SUPERSEDED.to_string()));
+                }
+                ws.runs.active.is_none().then(|| Ok(run_json(ws, &target)))
             })
-            .await,
+            .await
+            .and_then(|r| r),
         )
     }))
 }
@@ -227,8 +234,11 @@ fn run_json(ws: &Workspace, target: &RunTarget) -> Value {
         let Some(run) = ws.runs.last.get(file) else {
             continue;
         };
+        // A file that didn't load ran nothing: its results are an
+        // earlier run's.
         if let Some(e) = &run.load_error {
             load_errors.push(json!({"file": shown(file), "error": e}));
+            continue;
         }
         for (&index, result) in &run.results {
             if only.is_some_and(|i| i != index) {
@@ -303,11 +313,36 @@ fn body_json(body: Option<&Json>) -> (Value, usize) {
         None | Some(Json::Null) => (Value::Null, 0),
         Some(Json::String(s)) => (json!(&s[..s.floor_char_boundary(BODY_LIMIT)]), s.len()),
         Some(other) => {
-            let mut text = serde_json::to_string_pretty(other).unwrap_or_default();
-            let total = text.len();
-            text.truncate(text.floor_char_boundary(BODY_LIMIT));
-            (Value::String(text), total)
+            let mut head = Head::default();
+            // Writing to `Head` can't fail.
+            let _ = serde_json::to_writer_pretty(&mut head, other);
+            let text = match std::str::from_utf8(&head.kept) {
+                Ok(s) => s,
+                Err(e) => std::str::from_utf8(&head.kept[..e.valid_up_to()]).unwrap_or_default(),
+            };
+            (json!(text), head.total)
         }
+    }
+}
+
+/// Keeps the first [`BODY_LIMIT`] bytes written and counts the rest, so a
+/// long body is never held whole.
+#[derive(Default)]
+struct Head {
+    kept: Vec<u8>,
+    total: usize,
+}
+
+impl std::io::Write for Head {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let room = BODY_LIMIT.saturating_sub(self.kept.len());
+        self.kept.extend_from_slice(&buf[..room.min(buf.len())]);
+        self.total += buf.len();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }
 

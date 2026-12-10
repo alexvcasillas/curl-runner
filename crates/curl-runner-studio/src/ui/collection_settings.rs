@@ -784,6 +784,12 @@ impl CollectionSettings {
         self.reload_rows(cx);
     }
 
+    /// The open drawer's value field (tests type into it).
+    #[cfg(test)]
+    pub(in crate::ui) fn drawer_value(&self) -> Option<Entity<InputState>> {
+        self.drawer.as_ref().map(|d| d.value.clone())
+    }
+
     #[cfg(test)]
     pub fn drawer_open_on(&self, name: &str) -> bool {
         self.drawer.as_ref().and_then(|d| d.name.as_deref()) == Some(name)

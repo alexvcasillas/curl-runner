@@ -12,11 +12,14 @@ impl Workspace {
         self.show_run && self.run_view.is_some()
     }
 
-    /// Opens a fresh run screen on the collection run that just started.
+    /// Opens a fresh run screen on the collection run that just started;
+    /// shown at once unless `show` is false (it fills behind the screen
+    /// that is up).
     pub(in crate::ui) fn open_run_view(
         &mut self,
         target: RunTarget,
         ctx: EnvCtx,
+        show: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -34,7 +37,9 @@ impl Workspace {
         self._run_view_events = Some(cx.subscribe_in(&view, window, Self::on_run_view_event));
         self.run_view = Some(view);
         self.run_view_live = true;
-        self.show_run_view(window, cx);
+        if show {
+            self.show_run_view(window, cx);
+        }
     }
 
     /// Each file's requests as the tree lists them: `(method, name)`.

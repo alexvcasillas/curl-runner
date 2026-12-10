@@ -2,7 +2,7 @@ use super::super::testkit::*;
 use crate::mcp::protocol::ToolResult;
 use crate::model::secrets::service_name;
 use crate::ui::settings_kit::MASK;
-use gpui_kit::{AppContext as _, TestAppContext};
+use gpui_kit::{AppContext as _, Focusable as _, TestAppContext};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
@@ -122,7 +122,7 @@ fn run_request_returns_status_and_body(cx: &mut TestAppContext) {
     let e = err(run(cx, &f, json!({"path": "two.yaml", "request_index": 2})));
     assert!(e.contains("2 requests"), "{e}");
     let e = err(run(cx, &f, json!({"path": "../x.yaml"})));
-    assert!(!e.is_empty());
+    assert_eq!(e, "../x.yaml leaves the collection: \"..\" isn't allowed.");
     let e = err(run(cx, &f, json!({"request_index": 0})));
     assert!(e.contains("path"), "{e}");
 }
@@ -433,4 +433,120 @@ fn run_collection_leaves_an_open_dialog_its_focus(cx: &mut TestAppContext) {
     let out = ok(run(cx, &f, json!({})));
     assert_eq!(out["passed"], 1);
     assert_eq!(focused(cx), before, "the dialog keeps its focus");
+}
+
+#[gpui_kit::test]
+fn run_collection_keeps_an_open_settings_page(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let srv = server();
+    let f = open_with(
+        cx,
+        &[
+            ("a.yaml", &request("A", &format!("{}/json", srv.base_url))),
+            (".env", "BASE=x\n"),
+        ],
+    );
+    // The drawer open on BASE, a value typed and not saved.
+    cx.update_window(f.window, |_, window, cx| {
+        f.ws.update(cx, |ws, cx| {
+            ws.open_settings(window, cx);
+            ws.settings_on(None, Some("BASE"), window, cx);
+        });
+        window.render_frame(cx);
+        let view = f.ws.read(cx).settings_view.clone().unwrap();
+        let value = view.read(cx).drawer_value().unwrap();
+        value.read(cx).focus_handle(cx).focus(window, cx);
+        window.render_frame(cx);
+        window.input("typed", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let typed = |cx: &mut TestAppContext| {
+        f.ws.read_with(cx, |ws, cx| {
+            let view = ws.settings_view.clone().expect("the page is still open");
+            let value = view.read(cx).drawer_value().expect("the drawer too");
+            value.read(cx).value().to_string()
+        })
+    };
+    let before = typed(cx);
+    assert!(before.contains("typed"), "{before}");
+
+    let out = ok(run(cx, &f, json!({})));
+    assert_eq!(out["passed"], 1, "the run ran: {out}");
+    assert_eq!(typed(cx), before, "the unsaved value is kept");
+    f.ws.read_with(cx, |ws, _| {
+        assert!(ws.settings_shown());
+        assert!(!ws.run_shown(), "the run screen waits behind the page");
+    });
+}
+
+#[gpui_kit::test]
+fn run_collection_keeps_the_editor_focus(cx: &mut TestAppContext) {
+    let srv = server();
+    let f = open_with(
+        cx,
+        &[("a.yaml", &request("A", &format!("{}/json", srv.base_url)))],
+    );
+    cx.update_window(f.window, |_, window, cx| {
+        f.ws.update(cx, |ws, cx| {
+            ws.open_file(std::path::Path::new("a.yaml"), window, cx)
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let focused = |cx: &mut TestAppContext| {
+        cx.update_window(f.window, |_, window, cx| window.focused(cx))
+            .unwrap()
+    };
+    let editor =
+        f.ws.read_with(cx, |ws, cx| ws.tabs[0].editor.read(cx).focus_handle(cx));
+    assert_eq!(
+        focused(cx),
+        Some(editor.clone()),
+        "the editor has the focus"
+    );
+
+    let out = ok(run(cx, &f, json!({})));
+    assert_eq!(out["passed"], 1);
+    assert_eq!(focused(cx), Some(editor), "and keeps it");
+    assert!(
+        f.ws.read_with(cx, |ws, _| ws.run_shown()),
+        "the run screen shows, as Run does"
+    );
+}
+
+#[gpui_kit::test]
+fn run_reports_a_load_failure_not_old_results(cx: &mut TestAppContext) {
+    let srv = server();
+    let f = open_with(
+        cx,
+        &[("ok.yaml", &request("Ok", &format!("{}/json", srv.base_url)))],
+    );
+    let out = ok(run(cx, &f, json!({"path": "ok.yaml"})));
+    assert_eq!(out["passed"], 1);
+    // Broken on disk, not open in the editor.
+    std::fs::write(f.dir.path().join("ok.yaml"), "request: [\n").unwrap();
+    let out = ok(run(cx, &f, json!({"path": "ok.yaml"})));
+    assert_eq!(out["requests"], json!([]), "{out}");
+    assert_eq!(out["passed"], 0);
+    assert_eq!(out["failed"], 0);
+    assert_eq!(out["load_errors"][0]["file"], "ok.yaml");
+}
+
+#[test]
+fn body_json_keeps_the_head_and_counts_the_rest() {
+    // Multi-byte text across the cut: it ends on a char boundary.
+    let long = json!({"items": vec!["é".repeat(1000); 100]});
+    let whole = serde_json::to_string_pretty(&long).unwrap();
+    let (body, total) = super::body_json(Some(&long));
+    let body = body.as_str().unwrap();
+    assert_eq!(total, whole.len());
+    assert!(body.len() <= 64 * 1024 && body.len() > 64 * 1024 - 4);
+    assert!(whole.starts_with(body));
+
+    let short = json!({"ok": true});
+    let (body, total) = super::body_json(Some(&short));
+    assert_eq!(body, "{\n  \"ok\": true\n}");
+    assert_eq!(total, 16);
+    assert_eq!(super::body_json(None), (Value::Null, 0));
 }

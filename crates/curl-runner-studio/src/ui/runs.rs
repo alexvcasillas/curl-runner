@@ -123,6 +123,8 @@ pub struct Runs {
     groups: Vec<PathBuf>,
     /// The file the last run could not load (no groups then).
     load_failed: Option<PathBuf>,
+    /// Counts the runs begun: tells one run from the next.
+    seq: u64,
     /// [`text_hash`] of each group's file as the run read it from disk.
     group_hashes: Vec<Option<u64>>,
     env: String,
@@ -142,6 +144,7 @@ impl Runs {
         self.target = Some(target);
         self.groups.clear();
         self.load_failed = None;
+        self.seq += 1;
         self.progress = None;
         self.max_attempts.clear();
         self.last_started = None;
@@ -161,6 +164,11 @@ impl Runs {
             .iter()
             .chain(&self.load_failed)
             .map(PathBuf::as_path)
+    }
+
+    /// Which run began last: it changes as each one begins.
+    pub fn seq(&self) -> u64 {
+        self.seq
     }
 
     /// The environment the active run uses.
@@ -453,6 +461,18 @@ impl Workspace {
     /// A file with errors does not run.
     /// Ignored while a run is in flight (Stop comes first).
     pub fn run(&mut self, target: RunTarget, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_showing(target, true, window, cx);
+    }
+
+    /// [`run`](Self::run); a collection run's screen is shown only when
+    /// `show` (else it fills behind the screen that is up).
+    pub(in crate::ui) fn run_showing(
+        &mut self,
+        target: RunTarget,
+        show: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.runs.active.is_some() {
             return;
         }
@@ -499,7 +519,7 @@ impl Workspace {
         self.runs
             .begin(target.clone(), &root, &self.environment, handle);
         if matches!(target, RunTarget::Collection | RunTarget::Files(_)) {
-            self.open_run_view(target, ctx, window, cx);
+            self.open_run_view(target, ctx, show, window, cx);
         }
         self.runs.drain = Some(cx.spawn(async move |this, cx| {
             loop {
@@ -841,7 +861,9 @@ mod tests {
         // A run that could not load ran only the file it named.
         let (_tx, events) = std::sync::mpsc::channel::<RunEvent>();
         let handle = crate::model::run::RunHandle::for_test(events);
+        let seq = r.seq();
         r.begin(RunTarget::Collection, Path::new("/c"), "staging", handle);
+        assert_eq!(r.seq(), seq + 1, "each run begun counts");
         assert_eq!(r.ran_files().count(), 0);
         r.apply(RunEvent::LoadFailed {
             file: "bad.yaml".into(),
