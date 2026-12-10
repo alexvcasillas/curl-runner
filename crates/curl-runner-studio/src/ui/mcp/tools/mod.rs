@@ -212,6 +212,7 @@ mod tests {
         "ui_click",
         "ui_hover",
         "ui_press",
+        "ui_screenshot",
         "ui_scroll",
         "ui_snapshot",
         "ui_type",

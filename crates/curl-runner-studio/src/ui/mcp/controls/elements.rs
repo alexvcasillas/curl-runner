@@ -2,7 +2,7 @@
 //! place that knows element ids, windows, scopes and what is hidden.
 
 use gpui_kit::base::test_support::{ElementSnapshot, snapshots};
-use gpui_kit::{ElementId, Window};
+use gpui_kit::{Bounds, ElementId, Pixels, Window};
 use serde_json::{Value, json};
 use std::fmt;
 
@@ -68,6 +68,7 @@ impl Query {
         let sel = match args.get("window") {
             None | Some(Value::Null) => Sel::Main,
             Some(Value::String(s)) if s == MAIN => Sel::Main,
+            Some(Value::String(s)) if s.contains(APPROVAL) => return Err(ONLY_YOU.into()),
             Some(Value::String(s)) => Sel::Dialog(s.clone()),
             Some(_) => return Err("window must be a string".into()),
         };
@@ -116,6 +117,28 @@ impl Query {
             "No window named {name:?}. Open: {}",
             window_names(snaps).join(", ")
         ))
+    }
+
+    /// The named dialog's panel (its `surface`; the dialog itself spans
+    /// the window's backdrop), or `None` for the whole window.
+    pub fn area(&self, snaps: &[ElementSnapshot]) -> Option<Bounds<Pixels>> {
+        let Sel::Dialog(name) = &self.sel else {
+            return None;
+        };
+        let ends = |s: &&ElementSnapshot, tail: &[&str]| {
+            let path = s.path();
+            dialog_of(path) == Some(name)
+                && path.len() >= tail.len()
+                && path[path.len() - tail.len()..]
+                    .iter()
+                    .map(seg_name)
+                    .eq(tail.iter().map(|t| Some(*t)))
+        };
+        snaps
+            .iter()
+            .find(|s| ends(s, &[name, "surface"]))
+            .or_else(|| snaps.iter().find(|s| ends(s, &[name])))
+            .map(ElementSnapshot::bounds)
     }
 
     fn holds(&self, path: &[ElementId]) -> bool {
@@ -314,6 +337,11 @@ fn is_approval(seg: &ElementId) -> bool {
     seg_name(seg).is_some_and(|n| n.contains(APPROVAL))
 }
 
+/// Whether the frame draws any part of the approval prompt.
+pub fn shows_approval(snaps: &[ElementSnapshot]) -> bool {
+    snaps.iter().any(|s| hidden(s.path()) && s.visible())
+}
+
 fn hidden(path: &[ElementId]) -> bool {
     path.iter().any(is_approval)
 }
@@ -377,6 +405,7 @@ mod tests {
             json!({"id": "mcp-approval"}),
             json!({"id": "x", "scope": ["mcp-approval"]}),
             json!({"id": ["mcp-approval-row", 0]}),
+            json!({"id": "x", "window": "mcp-approval"}),
         ] {
             assert_eq!(Query::parse(&args, true).unwrap_err(), ONLY_YOU);
         }

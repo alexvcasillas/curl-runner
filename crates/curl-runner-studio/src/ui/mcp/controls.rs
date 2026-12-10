@@ -8,6 +8,7 @@
 //! `mcp-approval` all the same.
 
 mod elements;
+mod screenshot;
 #[cfg(test)]
 mod tests;
 
@@ -50,6 +51,29 @@ pub fn tools() -> Vec<(ToolSpec, ToolFn)> {
                 json!({"type": "object", "properties": {"window": window, "scope": scope}}),
             ),
             |args, _, window, cx| on_window(args, window, cx, snapshot),
+        ),
+        (
+            spec(
+                "ui_screenshot",
+                "A window as drawn now, as a PNG at the display's pixel density; a dialog's \
+                 name gives just that dialog.",
+                json!({"type": "object", "properties": {"window": window}}),
+            ),
+            |args, _, window, cx| {
+                let args = args.clone();
+                ToolOutcome::Wait(cx.spawn_in(window, async move |_, cx| {
+                    let shot = cx.update(|window, cx| {
+                        let shot = screenshot::shoot(&args, window, cx);
+                        window.refresh();
+                        shot
+                    });
+                    match shot {
+                        Ok(Ok(png)) => ToolResult::Png(png),
+                        Ok(Err(e)) => ToolResult::Error(e),
+                        Err(_) => ToolResult::Error(CLOSED.into()),
+                    }
+                }))
+            },
         ),
         (
             spec(

@@ -147,13 +147,14 @@ fn ok(result: ToolResult) -> Value {
     match result {
         ToolResult::Ok(v) => v,
         ToolResult::Error(e) => panic!("tool failed: {e}"),
+        other => panic!("expected JSON, got {other:?}"),
     }
 }
 
 fn err(result: ToolResult) -> String {
     match result {
         ToolResult::Error(e) => e,
-        ToolResult::Ok(v) => panic!("expected an error, got {v}"),
+        other => panic!("expected an error, got {other:?}"),
     }
 }
 

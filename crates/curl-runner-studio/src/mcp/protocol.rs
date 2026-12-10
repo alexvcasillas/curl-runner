@@ -44,6 +44,9 @@ pub struct ToolSpec {
 pub enum ToolResult {
     Ok(Value),
     Error(String),
+    /// A PNG, base64-encoded: `ui_screenshot`'s answer.
+    #[cfg(any(test, feature = "mcp-controls"))]
+    Png(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -194,6 +197,10 @@ pub fn tool_call_result(id: &Value, r: &ToolResult) -> String {
         ToolResult::Error(msg) => {
             json!({"content": [{"type": "text", "text": msg}], "isError": true})
         }
+        #[cfg(any(test, feature = "mcp-controls"))]
+        ToolResult::Png(data) => {
+            json!({"content": [{"type": "image", "data": data, "mimeType": "image/png"}]})
+        }
     };
     response(id, result)
 }
@@ -320,6 +327,19 @@ mod tests {
         .unwrap();
         assert!(v["result"].get("isError").is_none());
         assert_eq!(v["result"]["content"][0]["type"], "text");
+    }
+
+    #[test]
+    fn png_is_image_content() {
+        let v: Value = serde_json::from_str(&tool_call_result(
+            &json!(1),
+            &ToolResult::Png("iVBORw0KGgo=".into()),
+        ))
+        .unwrap();
+        assert_eq!(
+            v["result"],
+            json!({"content": [{"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"}]})
+        );
     }
 
     #[test]
