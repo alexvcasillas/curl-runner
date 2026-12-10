@@ -1319,4 +1319,97 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(prompt(cx, &f), None);
     }
+
+    /// Opens a dialog of another flow (a lone `other-ok` button).
+    fn open_other(cx: &mut TestAppContext, f: &Fixture) {
+        use gpui_kit::ParentElement as _;
+        use gpui_kit::component::WindowExt as _;
+        use gpui_kit::component::button::Button;
+        cx.update_window(f.window, |_, window, cx| {
+            window.open_dialog(cx, |d, _, _| {
+                d.child(Button::new("other-ok").label("Other"))
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    /// Another flow closes its dialog: the newest one.
+    fn close_newest(cx: &mut TestAppContext, f: &Fixture) {
+        use gpui_kit::component::WindowExt as _;
+        cx.update_window(f.window, |_, window, cx| window.close_dialog(cx))
+            .unwrap();
+    }
+
+    fn has(cx: &mut TestAppContext, f: &Fixture, id: &'static str) -> bool {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.update_window(f.window, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find(id).is_some()
+        })
+        .unwrap()
+    }
+
+    #[gpui_kit::test]
+    fn settling_under_another_dialog_leaves_it_alone(cx: &mut TestAppContext) {
+        let f = open(cx, McpSettings::default());
+        initialize(cx, 1, CLIENT);
+        open_other(cx, &f);
+        // The prompt times out beneath the other dialog.
+        cx.executor().advance_clock(Duration::from_secs(120));
+        cx.run_until_parked();
+        assert_eq!(state(cx, 1), Some(ConnState::Closed));
+        assert!(has(cx, &f, "other-ok"), "the other dialog survived");
+        assert!(!has(cx, &f, "mcp-approval"));
+        // Once the other flow closes its dialog, nothing of ours is left to
+        // swallow a later close.
+        close_newest(cx, &f);
+        assert!(!has(cx, &f, "other-ok"));
+        open_other(cx, &f);
+        close_newest(cx, &f);
+        assert!(!has(cx, &f, "mcp-approval"));
+        assert!(!has(cx, &f, "other-ok"));
+    }
+
+    #[gpui_kit::test]
+    fn leftover_prompt_never_absorbs_a_later_close(cx: &mut TestAppContext) {
+        let f = open(cx, McpSettings::default());
+        initialize(cx, 1, CLIENT);
+        open_other(cx, &f);
+        click(cx, &f, "other-ok");
+        // The client leaves while the other dialog is on top.
+        inject(cx, Event::Closed { conn: 1 });
+        assert!(has(cx, &f, "other-ok"));
+        assert!(!has(cx, &f, "mcp-approval"));
+        // A third flow's dialog, then its close: only it goes.
+        open_other(cx, &f);
+        close_newest(cx, &f);
+        assert!(has(cx, &f, "other-ok"), "the first other dialog stays");
+        close_newest(cx, &f);
+        assert!(!has(cx, &f, "other-ok"));
+    }
+
+    #[gpui_kit::test]
+    fn prompt_closed_by_another_flow_comes_back(cx: &mut TestAppContext) {
+        let f = open(cx, McpSettings::default());
+        open_other(cx, &f);
+        initialize(cx, 1, CLIENT);
+        assert!(has(cx, &f, "mcp-approval"));
+        // The other flow's own close hits the newest dialog: the prompt.
+        close_newest(cx, &f);
+        // Its exit plays, the dialog unmounts, the prompt opens again.
+        has(cx, &f, "mcp-approval");
+        assert!(has(cx, &f, "mcp-approval"), "still the question");
+        assert!(matches!(
+            state(cx, 1),
+            Some(ConnState::AwaitingApproval { .. })
+        ));
+        // The clock still denies, and only the prompt goes.
+        cx.executor().advance_clock(Duration::from_secs(120));
+        cx.run_until_parked();
+        assert_eq!(state(cx, 1), Some(ConnState::Closed));
+        assert!(!has(cx, &f, "mcp-approval"));
+        assert!(has(cx, &f, "other-ok"), "the other dialog survived");
+    }
 }
