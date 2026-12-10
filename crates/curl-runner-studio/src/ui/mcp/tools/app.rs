@@ -80,11 +80,11 @@ pub fn tools() -> Vec<(ToolSpec, ToolFn)> {
                 "sign_in",
                 "Signs in to Cloud or a self-hosted server as Continue in browser does: the \
                  sign-in page opens in the system browser, and this waits until the person \
-                 finishes there. server is \"cloud\" or a server's URL (the current server \
-                 by default). While a sign-in is in progress it answers busy.",
+                 finishes there. server is \"cloud\" or the current server's URL (the current \
+                 server by default; switching to another is only the person's). While a sign-in is in progress it answers busy.",
                 json!({"type": "object", "properties": {
                     "server": {"type": "string",
-                        "description": "\"cloud\" or a self-hosted server's URL"},
+                        "description": "\"cloud\", or the current server's URL"},
                     "timeout_secs": timeout("the sign-in")}}),
             ),
             sign_in,
@@ -115,7 +115,9 @@ fn settings_json(settings: &Settings) -> Value {
 /// An `mcp` key anywhere in what a client sent.
 fn mentions_mcp(v: &Value) -> bool {
     match v {
-        Value::Object(o) => o.iter().any(|(k, v)| k == "mcp" || mentions_mcp(v)),
+        Value::Object(o) => o
+            .iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case("mcp") || mentions_mcp(v)),
         Value::Array(a) => a.iter().any(mentions_mcp),
         _ => false,
     }
@@ -210,18 +212,23 @@ fn update_app_settings(
     done(Ok(settings_json(&ws.settings)))
 }
 
-/// `args.server`: the server to sign in to; the current one by default.
+/// `args.server`: the server to sign in to. Only the one the app uses or
+/// curl-runner Cloud: choosing any other is the person's, on the sign-in
+/// screen (the choice is saved at once).
 #[cfg(feature = "server")]
 fn server_arg(ws: &Workspace, args: &Value) -> Result<Server, String> {
-    match args.get("server") {
-        None | Some(Value::Null) => Ok(ws.backend.server()),
-        Some(_) => {
-            let text = super::str_arg(args, "server")?;
-            Ok(match text.eq_ignore_ascii_case("cloud") {
-                true => Server::Cloud,
-                false => Server::for_url(text),
-            })
-        }
+    let current = ws.backend.server();
+    if args.get("server").is_none_or(Value::is_null) {
+        return Ok(current);
+    }
+    let text = super::str_arg(args, "server")?;
+    let wanted = match text.eq_ignore_ascii_case("cloud") {
+        true => Server::Cloud,
+        false => Server::for_url(text),
+    };
+    match wanted == current || wanted == Server::Cloud {
+        true => Ok(wanted),
+        false => Err("Only you can switch servers: use the sign-in screen.".into()),
     }
 }
 

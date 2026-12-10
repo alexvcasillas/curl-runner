@@ -47,6 +47,8 @@ fn mcp_settings_cannot_be_changed_by_tools(cx: &mut TestAppContext) {
         json!({"mcp": {"enabled": true}}),
         json!({"editor": {"font_size": 15, "mcp": 1}}),
         json!({"general": {"nested": [{"mcp": {}}]}}),
+        json!({"MCP": {"enabled": true}}),
+        json!({"editor": {"Mcp": 1}}),
     ] {
         let e = err(call(cx, &f, "update_app_settings", args));
         assert_eq!(e, "Only you can change AI assistant settings");
@@ -106,7 +108,7 @@ fn keeps_the_assistant_settings_it_didnt_touch(cx: &mut TestAppContext) {
 #[cfg(feature = "server")]
 mod account {
     use super::*;
-    use crate::model::backend::testing;
+    use crate::model::backend::{BackendError, Server, testing};
 
     fn signed_in(cx: &mut TestAppContext, f: &Fixture) -> bool {
         f.ws.read_with(cx, |ws, _| ws.backend.account().is_some())
@@ -152,7 +154,7 @@ mod account {
         testing::sign_out(&*f.backend);
         f.backend.dev().unwrap().fail_next_sign_in(true);
         let e = err(call(cx, &f, "sign_in", json!({})));
-        assert!(!e.is_empty());
+        assert_eq!(e, BackendError::Unauthorized.to_string());
         assert!(!signed_in(cx, &f));
         f.ws.read_with(cx, |ws, _| assert!(ws.assistant_sign_in.is_none()));
         // Free again: the next one goes through.
@@ -170,5 +172,35 @@ mod account {
         .unwrap();
         let e = err(call(cx, &f, "sign_in", json!({})));
         assert!(e.contains("sign-in screen is open"), "{e}");
+    }
+
+    #[gpui_kit::test]
+    fn sign_in_refuses_another_server(cx: &mut TestAppContext) {
+        let f = open(cx);
+        testing::sign_out(&*f.backend);
+        let before = f.backend.server();
+        let calls = f.backend.dev().unwrap().recorded().len();
+        for server in ["https://evil.example.com", "https://evil.example.com/"] {
+            let e = err(call(cx, &f, "sign_in", json!({"server": server})));
+            assert_eq!(e, "Only you can switch servers: use the sign-in screen.");
+        }
+        assert_eq!(f.backend.server(), before, "the saved server is kept");
+        assert_eq!(
+            f.backend.dev().unwrap().recorded().len(),
+            calls,
+            "nothing asked"
+        );
+        assert!(!signed_in(cx, &f));
+        f.ws.read_with(cx, |ws, _| assert!(ws.assistant_sign_in.is_none()));
+    }
+
+    #[gpui_kit::test]
+    fn sign_in_takes_the_current_server_by_name(cx: &mut TestAppContext) {
+        let f = open(cx);
+        testing::sign_out(&*f.backend);
+        let current = f.backend.server();
+        assert_eq!(current, Server::Cloud);
+        let v = ok(call(cx, &f, "sign_in", json!({"server": current.url()})));
+        assert_eq!(v["signed_in"], true);
     }
 }

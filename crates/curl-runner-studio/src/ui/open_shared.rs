@@ -1739,8 +1739,10 @@ impl Workspace {
                 Some(AssistantSignIn::Signed)
             }
             Err(BackendError::Invalid(text)) if text == FOREIGN_CALLBACK => return,
-            Err(e) => Some(AssistantSignIn::Failed(sign_in_error(e))),
-            Ok(()) => return,
+            Err(e) if self.backend.server().url().trim_end_matches('/') == server => {
+                Some(AssistantSignIn::Failed(sign_in_error(e)))
+            }
+            _ => return,
         };
     }
 
