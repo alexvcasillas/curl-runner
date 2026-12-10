@@ -40,7 +40,7 @@ pub fn tools() -> Vec<(ToolSpec, ToolFn)> {
                 "studio_status",
                 "The studio now: version, open collection, account, sync and publish lines, \
                  environment, open files and what is in progress.",
-                json!({"type": "object", "properties": {}}),
+                json!({"type": "object", "properties": {"timeout_secs": {"type": "number", "description": "Default 60, at most 600"}}}),
             ),
             studio_status,
         ),

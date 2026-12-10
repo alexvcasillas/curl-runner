@@ -240,10 +240,12 @@ mod tests {
     #[cfg(not(feature = "server"))]
     const SERVER: &[&str] = &[];
 
-    /// Tools that wait on a long operation and say so in their schema.
-    /// (`studio_status`, `history`, `history_entry` and `list_environments`
-    /// also wait, on quick reads, and take the host's default timeout.)
+    /// Every tool that returns `ToolOutcome::Wait`: each takes a `timeout_secs`.
     const TIMED: &[&str] = &[
+        "history",
+        "history_entry",
+        "list_environments",
+        "studio_status",
         "import",
         "open_from_cloud",
         "open_shared_link",

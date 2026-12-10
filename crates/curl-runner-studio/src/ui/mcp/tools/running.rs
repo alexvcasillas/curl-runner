@@ -66,7 +66,8 @@ pub fn tools() -> Vec<(ToolSpec, ToolFn)> {
                 "history",
                 "The collection's stored runs, newest first (as the History screen lists them).",
                 json!({"type": "object", "properties": {
-                    "limit": {"type": "integer", "minimum": 0, "description": "Default 20"}}}),
+                    "limit": {"type": "integer", "minimum": 0, "description": "Default 20"},
+                    "timeout_secs": {"type": "number", "description": "Default 60, at most 600"}}}),
             ),
             history,
         ),
@@ -75,7 +76,8 @@ pub fn tools() -> Vec<(ToolSpec, ToolFn)> {
                 "history_entry",
                 "One stored run: each request's status, time, checks and (redacted) body.",
                 json!({"type": "object", "required": ["id"], "properties": {
-                    "id": text("The run's id, from history")}}),
+                    "id": text("The run's id, from history"),
+                    "timeout_secs": {"type": "number", "description": "Default 60, at most 600"}}}),
             ),
             history_entry,
         ),
@@ -84,7 +86,7 @@ pub fn tools() -> Vec<(ToolSpec, ToolFn)> {
                 "list_environments",
                 "The collection's environments, the picked one, and each one's variables as \
                  the Environments table lists them (secret values masked).",
-                json!({"type": "object", "properties": {}}),
+                json!({"type": "object", "properties": {"timeout_secs": {"type": "number", "description": "Default 60, at most 600"}}}),
             ),
             list_environments,
         ),
