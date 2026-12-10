@@ -59,8 +59,6 @@ struct Conn {
 }
 
 /// The user's answer to the approval prompt.
-// Task 6's dialog answers with it; tests drive it directly.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
     AllowOnce,
@@ -89,6 +87,8 @@ enum After {
     Nothing,
     Pump,
     Ask(u64, ClientInfo, Peer),
+    /// The connection left while its prompt was up.
+    Withdraw(u64),
 }
 
 pub struct McpHost {
@@ -239,7 +239,11 @@ fn handle(generation: u64, event: Event, cx: &mut App) {
     match after {
         After::Nothing => {}
         After::Pump => schedule_pump(cx),
-        After::Ask(conn, client, peer) => approval::request(conn, &client, &peer, cx),
+        After::Ask(conn, client, peer) => approval::request(generation, conn, &client, &peer, cx),
+        After::Withdraw(conn) => {
+            approval::settled(generation, conn, cx);
+            schedule_pump(cx);
+        }
     }
 }
 
@@ -247,9 +251,13 @@ impl McpHost {
     /// The user's answer for `conn`. "Always allow" also saves the client's
     /// name through the workspace's settings; Deny answers its queued calls
     /// with an error and closes it.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn resolve_approval(conn: u64, decision: Decision, cx: &mut App) {
-        let Some(h) = host(cx) else { return };
+    ///
+    /// `token` is the server generation the prompt was raised under: an
+    /// answer from an older server (connection ids restart) is ignored.
+    pub fn resolve_approval(token: u64, conn: u64, decision: Decision, cx: &mut App) {
+        let Some(h) = host(cx).filter(|h| h.generation == token) else {
+            return;
+        };
         let Some(c) = h.connections.get_mut(&conn) else {
             return;
         };
@@ -281,6 +289,7 @@ impl McpHost {
                 h.deny(conn);
             }
         }
+        approval::settled(token, conn, cx);
     }
 
     fn on_line(&mut self, conn: u64, line: &str) -> After {
@@ -361,18 +370,25 @@ impl McpHost {
 
     /// Drops `conn`, its queued calls and the wait on its running one.
     fn closed(&mut self, conn: u64) -> After {
-        self.connections.remove(&conn);
+        let asking = self
+            .connections
+            .remove(&conn)
+            .is_some_and(|c| matches!(c.state, ConnState::AwaitingApproval { .. }));
         self.queue.retain(|(c, ..)| *c != conn);
         if self.running.as_ref().is_some_and(|r| r.conn == conn) {
             self.running = None;
         }
-        After::Pump
+        if asking {
+            After::Withdraw(conn)
+        } else {
+            After::Pump
+        }
     }
 
     fn deny(&mut self, conn: u64) {
         let error = RpcError {
             code: DENIED,
-            message: "The user denied this connection in curl-runner studio".into(),
+            message: "Denied in curl-runner studio".into(),
         };
         let (denied, kept) = std::mem::take(&mut self.queue)
             .into_iter()
@@ -564,6 +580,11 @@ impl McpHost {
         h.connections.get(&conn).map(|c| c.state.clone())
     }
 
+    /// The token prompts raised now carry.
+    pub fn token(cx: &App) -> u64 {
+        cx.try_global::<McpHost>().map_or(0, |h| h.generation)
+    }
+
     pub fn serving(cx: &App) -> bool {
         cx.try_global::<McpHost>()
             .is_some_and(|h| h.server.is_some())
@@ -584,6 +605,7 @@ mod tests {
     use crate::model::settings::{McpSettings, Settings};
     use crate::ui::state::StateStore;
     use crate::ui::workspace::{Workspace, test_backend, test_secrets};
+    use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AnyWindowHandle, AppContext as _, Bounds, Entity, Point, TestAppContext, WindowBounds,
         WindowOptions, px, size,
@@ -858,7 +880,7 @@ mod tests {
         assert!(names.contains(&"__echo".to_owned()));
         assert_eq!(cx.read(super::approved_count), 0);
 
-        cx.update(|cx| McpHost::resolve_approval(1, Decision::AllowOnce, cx));
+        cx.update(|cx| McpHost::resolve_approval(McpHost::token(cx), 1, Decision::AllowOnce, cx));
         cx.run_until_parked();
         let sent = answers(cx);
         assert_eq!(ids(&sent), [(1, json!(1)), (1, json!(2))]);
@@ -886,7 +908,7 @@ mod tests {
         let f = open(cx, McpSettings::default());
         initialize(cx, 1, CLIENT);
         call(cx, 1, 1, "__echo", json!({}));
-        cx.update(|cx| McpHost::resolve_approval(1, Decision::AlwaysAllow, cx));
+        cx.update(|cx| McpHost::resolve_approval(McpHost::token(cx), 1, Decision::AlwaysAllow, cx));
         cx.run_until_parked();
         assert_eq!(ids(&answers(cx)), [(1, json!(1))]);
         assert!(Settings::load(f.state.path()).mcp.allows(CLIENT));
@@ -909,7 +931,7 @@ mod tests {
         })
         .unwrap();
         initialize(cx, 1, CLIENT);
-        cx.update(|cx| McpHost::resolve_approval(1, Decision::AlwaysAllow, cx));
+        cx.update(|cx| McpHost::resolve_approval(McpHost::token(cx), 1, Decision::AlwaysAllow, cx));
         cx.run_until_parked();
         f.ws.read_with(cx, |ws, cx| {
             let page = ws.app_settings.as_ref().unwrap().read(cx);
@@ -925,7 +947,7 @@ mod tests {
         initialize(cx, 1, CLIENT);
         call(cx, 1, 1, "__echo", json!({}));
         call(cx, 1, 2, "__echo", json!({}));
-        cx.update(|cx| McpHost::resolve_approval(1, Decision::Deny, cx));
+        cx.update(|cx| McpHost::resolve_approval(McpHost::token(cx), 1, Decision::Deny, cx));
         cx.run_until_parked();
         let sent = answers(cx);
         assert_eq!(ids(&sent), [(1, json!(1)), (1, json!(2))]);
@@ -1090,10 +1112,211 @@ mod tests {
         assert_eq!(cx.read(McpHost::queued), 0);
         assert_eq!(cx.update(|cx| cx.default_global::<Log>().dismissed), 1);
         // A late answer from the prompt changes nothing.
-        cx.update(|cx| McpHost::resolve_approval(2, Decision::AllowOnce, cx));
+        cx.update(|cx| McpHost::resolve_approval(McpHost::token(cx), 2, Decision::AllowOnce, cx));
         cx.executor().advance_clock(Duration::from_millis(1000));
         cx.run_until_parked();
         assert!(answers(cx).is_empty());
         assert_eq!(finished(cx), 1, "the operation went on");
+    }
+
+    fn click(cx: &mut TestAppContext, f: &Fixture, id: &'static str) {
+        cx.update_window(f.window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    /// The prompt on screen, as its accessible label.
+    fn prompt(cx: &mut TestAppContext, f: &Fixture) -> Option<String> {
+        // Past the dialog's exit animation.
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.update_window(f.window, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .try_find("mcp-approval")
+                .map(|e| e.label().unwrap_or_default().to_owned())
+        })
+        .unwrap()
+    }
+
+    fn connect_from(cx: &mut TestAppContext, conn: u64, exe: &str, client: &str) {
+        let peer = Peer {
+            pid: None,
+            exe: Some(exe.into()),
+        };
+        inject(cx, Event::Connected { conn, peer });
+        send(
+            cx,
+            conn,
+            json!({"jsonrpc": "2.0", "id": 0, "method": "initialize",
+                "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                    "clientInfo": {"name": client, "version": "1.0"}}}),
+        );
+        answers(cx);
+    }
+
+    #[gpui_kit::test]
+    fn prompt_names_client_and_program(cx: &mut TestAppContext) {
+        let f = open(cx, McpSettings::default());
+        assert_eq!(prompt(cx, &f), None);
+        connect_from(cx, 1, "/Applications/Claude.app/claude", CLIENT);
+        assert_eq!(
+            prompt(cx, &f).as_deref(),
+            Some(
+                "Allow Claude Code to control curl-runner studio? \
+                 /Applications/Claude.app/claude wants full control: it can run requests, \
+                 edit files, sync, publish and share as you."
+            )
+        );
+        // Without a known program.
+        initialize(cx, 2, "Other");
+        click(cx, &f, "mcp-deny");
+        assert!(prompt(cx, &f).unwrap().contains("Unknown program wants"));
+    }
+
+    #[gpui_kit::test]
+    fn allow_once_approves_without_remembering(cx: &mut TestAppContext) {
+        let f = open(cx, McpSettings::default());
+        initialize(cx, 1, CLIENT);
+        call(cx, 1, 1, "__echo", json!({}));
+        click(cx, &f, "mcp-allow-once");
+        assert_eq!(ids(&answers(cx)), [(1, json!(1))]);
+        assert!(matches!(state(cx, 1), Some(ConnState::Approved { .. })));
+        assert!(!Settings::load(f.state.path()).mcp.allows(CLIENT));
+        assert_eq!(prompt(cx, &f), None);
+    }
+
+    #[gpui_kit::test]
+    fn always_allow_remembers(cx: &mut TestAppContext) {
+        let f = open(cx, McpSettings::default());
+        initialize(cx, 1, CLIENT);
+        click(cx, &f, "mcp-allow-always");
+        assert!(matches!(state(cx, 1), Some(ConnState::Approved { .. })));
+        assert!(Settings::load(f.state.path()).mcp.allows(CLIENT));
+        assert_eq!(prompt(cx, &f), None);
+    }
+
+    #[gpui_kit::test]
+    fn deny_closes_with_error(cx: &mut TestAppContext) {
+        let f = open(cx, McpSettings::default());
+        initialize(cx, 1, CLIENT);
+        call(cx, 1, 1, "__echo", json!({}));
+        click(cx, &f, "mcp-deny");
+        let sent = answers(cx);
+        assert_eq!(ids(&sent), [(1, json!(1))]);
+        assert_eq!(sent[0].1["error"]["code"], -32001);
+        assert_eq!(
+            sent[0].1["error"]["message"],
+            "Denied in curl-runner studio"
+        );
+        assert_eq!(state(cx, 1), Some(ConnState::Closed));
+        assert_eq!(prompt(cx, &f), None);
+    }
+
+    #[gpui_kit::test]
+    fn unanswered_prompt_denies_after_two_minutes(cx: &mut TestAppContext) {
+        let f = open(cx, McpSettings::default());
+        initialize(cx, 1, CLIENT);
+        call(cx, 1, 1, "__echo", json!({}));
+        cx.executor().advance_clock(Duration::from_secs(119));
+        cx.run_until_parked();
+        assert!(answers(cx).is_empty());
+        assert!(matches!(
+            state(cx, 1),
+            Some(ConnState::AwaitingApproval { .. })
+        ));
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        let sent = answers(cx);
+        assert_eq!(sent[0].1["error"]["code"], -32001);
+        assert_eq!(state(cx, 1), Some(ConnState::Closed));
+        assert_eq!(prompt(cx, &f), None);
+    }
+
+    #[gpui_kit::test]
+    fn waiting_connections_queue_one_prompt_at_a_time(cx: &mut TestAppContext) {
+        let f = open(cx, McpSettings::default());
+        connect_from(cx, 1, "/a", "First");
+        connect_from(cx, 2, "/b", "Second");
+        assert!(prompt(cx, &f).unwrap().starts_with("Allow First"));
+        click(cx, &f, "mcp-allow-once");
+        assert!(prompt(cx, &f).unwrap().starts_with("Allow Second"));
+        click(cx, &f, "mcp-deny");
+        assert_eq!(prompt(cx, &f), None);
+        assert!(matches!(state(cx, 1), Some(ConnState::Approved { .. })));
+        assert_eq!(state(cx, 2), Some(ConnState::Closed));
+    }
+
+    #[gpui_kit::test]
+    fn a_queued_prompt_times_out_from_when_it_shows(cx: &mut TestAppContext) {
+        let f = open(cx, McpSettings::default());
+        connect_from(cx, 1, "/a", "First");
+        connect_from(cx, 2, "/b", "Second");
+        cx.executor().advance_clock(Duration::from_secs(100));
+        click(cx, &f, "mcp-allow-once");
+        cx.executor().advance_clock(Duration::from_secs(100));
+        cx.run_until_parked();
+        assert!(matches!(
+            state(cx, 2),
+            Some(ConnState::AwaitingApproval { .. })
+        ));
+        cx.executor().advance_clock(Duration::from_secs(20));
+        cx.run_until_parked();
+        assert_eq!(state(cx, 2), Some(ConnState::Closed));
+    }
+
+    #[gpui_kit::test]
+    fn a_stale_token_answers_nothing(cx: &mut TestAppContext) {
+        let f = open(cx, McpSettings::default());
+        set_enabled(cx, &f, true);
+        initialize(cx, 1, "Old");
+        let old = cx.update(|cx| McpHost::token(cx));
+        set_enabled(cx, &f, false);
+        set_enabled(cx, &f, true);
+        // Conn ids restart: another client is conn 1 now.
+        initialize(cx, 1, "New");
+        assert!(prompt(cx, &f).unwrap().starts_with("Allow New"));
+        cx.update(|cx| McpHost::resolve_approval(old, 1, Decision::AlwaysAllow, cx));
+        cx.run_until_parked();
+        assert!(matches!(
+            state(cx, 1),
+            Some(ConnState::AwaitingApproval { .. })
+        ));
+        assert!(!Settings::load(f.state.path()).mcp.allows("New"));
+        assert!(prompt(cx, &f).is_some(), "still asking");
+    }
+
+    #[gpui_kit::test]
+    fn a_closed_connection_takes_its_prompt_away(cx: &mut TestAppContext) {
+        let f = open(cx, McpSettings::default());
+        connect_from(cx, 1, "/a", "First");
+        connect_from(cx, 2, "/b", "Second");
+        // The queued one leaves: the shown one stays, nothing follows it.
+        inject(cx, Event::Closed { conn: 2 });
+        assert!(prompt(cx, &f).unwrap().starts_with("Allow First"));
+        // The shown one leaves: its prompt goes.
+        inject(cx, Event::Closed { conn: 1 });
+        assert_eq!(prompt(cx, &f), None);
+        // A new one is asked as usual.
+        connect_from(cx, 3, "/c", "Third");
+        assert!(prompt(cx, &f).unwrap().starts_with("Allow Third"));
+    }
+
+    #[gpui_kit::test]
+    fn turning_off_closes_the_prompt(cx: &mut TestAppContext) {
+        let f = open(cx, McpSettings::default());
+        set_enabled(cx, &f, true);
+        initialize(cx, 1, CLIENT);
+        initialize(cx, 2, "Other");
+        assert!(prompt(cx, &f).is_some());
+        set_enabled(cx, &f, false);
+        assert_eq!(prompt(cx, &f), None);
+        // Nothing queued comes up later.
+        cx.executor().advance_clock(Duration::from_secs(300));
+        cx.run_until_parked();
+        assert_eq!(prompt(cx, &f), None);
     }
 }
