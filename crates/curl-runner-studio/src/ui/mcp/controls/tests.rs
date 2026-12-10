@@ -129,11 +129,18 @@ fn start(cx: &mut TestAppContext, f: &Fixture, name: &str, args: Value) -> Slot 
     slot
 }
 
+/// Runs tool `name` to its answer, moving the clock along (a click looks
+/// for a system dialog for a moment), at most 2 s.
 fn call(cx: &mut TestAppContext, f: &Fixture, name: &str, args: Value) -> ToolResult {
     let slot = start(cx, f, name, args);
-    cx.run_until_parked();
-    let result = slot.borrow_mut().take();
-    result.unwrap_or_else(|| panic!("{name} answered"))
+    for _ in 0..40 {
+        cx.run_until_parked();
+        if let Some(result) = slot.borrow_mut().take() {
+            return result;
+        }
+        cx.executor().advance_clock(Duration::from_millis(50));
+    }
+    panic!("{name} answered")
 }
 
 fn ok(result: ToolResult) -> Value {
@@ -408,4 +415,73 @@ fn hover_and_scroll_reach_the_element(cx: &mut TestAppContext) {
     assert!(err(call(cx, &f, "ui_click", bad)).contains("count must be 1 or 2"));
     let bad = json!({"id": "collection-tree", "modifiers": ["hyper"]});
     assert!(err(call(cx, &f, "ui_click", bad)).contains("unknown modifier"));
+}
+
+#[gpui_kit::test]
+fn click_sees_a_picker_that_opens_later(cx: &mut TestAppContext) {
+    let f = open(cx, false);
+    // The picker shows 100 ms after the click, as AppKit's does a run-loop
+    // turn later.
+    cx.update(|cx| {
+        let at = cx.background_executor().now() + Duration::from_millis(100);
+        cx.set_global(super::testing::SystemDialogAt(at));
+    });
+    let out = ok(call(
+        cx,
+        &f,
+        "ui_click",
+        json!({"id": "welcome-open-folder"}),
+    ));
+    assert!(cx.did_prompt_for_paths());
+    assert_eq!(out["system_dialog_open"], true, "{out}");
+    let snapshot = ok(call(cx, &f, "ui_snapshot", json!({})));
+    assert_eq!(snapshot["system_dialog_open"], true);
+}
+
+#[gpui_kit::test]
+fn wait_for_an_unknown_window_fails_at_once(cx: &mut TestAppContext) {
+    let f = open(cx, true);
+    for gone in [false, true] {
+        let slot = start(
+            cx,
+            &f,
+            "ui_wait_for",
+            json!({"id": "x", "gone": gone, "window": "dialog-7", "timeout_secs": 60}),
+        );
+        cx.run_until_parked();
+        let answer = slot.borrow_mut().take().expect("answered without waiting");
+        assert_eq!(err(answer), "No window named \"dialog-7\". Open: main");
+    }
+}
+
+#[gpui_kit::test]
+fn missing_id_lists_at_most_fifty_ids(cx: &mut TestAppContext) {
+    let f = open(cx, true);
+    cx.update_window(f.window, |_, window, cx| {
+        window.open_dialog(cx, |d, _, _| {
+            d.child(
+                div().children(
+                    (0..70usize).map(|i| div().id(("row", i)).test_support().child("row")),
+                ),
+            )
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let e = err(call(
+        cx,
+        &f,
+        "ui_click",
+        json!({"id": "nope", "window": "dialog-0"}),
+    ));
+    let listed = e.matches("[\"row\",").count();
+    assert!(listed <= 50, "{listed}: {e}");
+    assert!(e.contains(" more"), "{e}");
+    let more: usize = e
+        .rsplit("…and ")
+        .next()
+        .and_then(|t| t.strip_suffix(" more"))
+        .and_then(|n| n.parse().ok())
+        .unwrap();
+    assert!(more >= 20, "{e}");
 }

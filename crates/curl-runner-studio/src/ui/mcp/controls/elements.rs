@@ -10,6 +10,8 @@ use std::fmt;
 const APPROVAL: &str = "mcp-approval";
 pub const ONLY_YOU: &str = "That control is only for you";
 const MAIN: &str = "main";
+/// Ids a "no such id" error lists at most.
+const KNOWN_SHOWN: usize = 50;
 
 /// Which part of the workspace window a call means.
 #[derive(Debug, PartialEq)]
@@ -232,10 +234,15 @@ fn known(snaps: &[ElementSnapshot], query: &Query) -> String {
     paths.sort_unstable();
     paths.dedup();
     if paths.is_empty() {
-        "<none>".into()
-    } else {
-        paths.join(", ")
+        return "<none>".into();
     }
+    let more = paths.len().saturating_sub(KNOWN_SHOWN);
+    paths.truncate(KNOWN_SHOWN);
+    let mut text = paths.join(", ");
+    if more > 0 {
+        text.push_str(&format!(" …and {more} more"));
+    }
+    text
 }
 
 pub fn element_json(s: &ElementSnapshot) -> Value {

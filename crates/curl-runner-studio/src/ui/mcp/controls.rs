@@ -27,6 +27,9 @@ use std::time::Duration;
 const CLOSED: &str = "curl-runner studio's window is closed";
 /// How often `ui_wait_for` looks again.
 const POLL: Duration = Duration::from_millis(50);
+/// How long a click looks for a system dialog it opened: AppKit builds a
+/// file picker on a later run-loop turn, never within the click itself.
+const PICKER_WAIT: Duration = Duration::from_millis(300);
 
 pub fn tools() -> Vec<(ToolSpec, ToolFn)> {
     let window = json!({"type": "string",
@@ -59,7 +62,12 @@ pub fn tools() -> Vec<(ToolSpec, ToolFn)> {
                     "count": {"enum": [1, 2]},
                     "modifiers": {"type": "array", "items": {"enum": ["cmd", "shift", "alt", "ctrl", "fn"]}}}}),
             ),
-            |args, _, window, cx| on_window(args, window, cx, click),
+            |args, _, window, cx| {
+                let args = args.clone();
+                ToolOutcome::Wait(cx.spawn_in(window, async move |_, cx| {
+                    into_result(click_then_look(&args, cx).await)
+                }))
+            },
         ),
         (
             spec(
@@ -125,16 +133,40 @@ fn on_window(
 ) -> ToolOutcome {
     let args = args.clone();
     ToolOutcome::Wait(cx.spawn_in(window, async move |_, cx| {
-        let result = cx
-            .update(|window, cx| {
-                let result = act(&args, window, cx);
-                // Our frames were never shown: draw the next one on screen.
-                window.refresh();
-                result
-            })
-            .unwrap_or_else(|_| Err(CLOSED.into()));
-        into_result(result)
+        into_result(act_now(&args, cx, act))
     }))
+}
+
+fn act_now(
+    args: &Value,
+    cx: &mut AsyncWindowContext,
+    act: fn(&Value, &mut Window, &mut App) -> Result<Value, String>,
+) -> Result<Value, String> {
+    cx.update(|window, cx| {
+        let result = act(args, window, cx);
+        // Our frames were never shown: draw the next one on screen.
+        window.refresh();
+        result
+    })
+    .unwrap_or_else(|_| Err(CLOSED.into()))
+}
+
+/// Clicks, then gives a system dialog the click opens up to
+/// [`PICKER_WAIT`] to show.
+async fn click_then_look(args: &Value, cx: &mut AsyncWindowContext) -> Result<Value, String> {
+    let mut out = act_now(args, cx, click)?;
+    let deadline = cx.background_executor().now() + PICKER_WAIT;
+    let open = loop {
+        if cx.update(|_, cx| system_dialog_open(cx)).unwrap_or(false) {
+            break true;
+        }
+        if cx.background_executor().now() >= deadline {
+            break false;
+        }
+        cx.background_executor().timer(POLL).await;
+    };
+    out["system_dialog_open"] = json!(open);
+    Ok(out)
 }
 
 fn into_result(result: Result<Value, String>) -> ToolResult {
@@ -158,6 +190,7 @@ fn snapshot(args: &Value, window: &mut Window, cx: &mut App) -> Result<Value, St
     Ok(json!({
         "window": query.window_name(),
         "windows": elements::window_names(&snaps),
+        "system_dialog_open": system_dialog_open(cx),
         "elements": elements::list(&snaps, &query),
     }))
 }
@@ -201,10 +234,7 @@ fn click(args: &Value, window: &mut Window, cx: &mut App) -> Result<Value, Strin
         mouse(window, position, button, click_count, modifiers, false, cx);
     }
     change_modifiers(window, previous, cx);
-    Ok(json!({
-        "clicked": found.after(window),
-        "system_dialog_open": system_dialog_open(),
-    }))
+    Ok(json!({ "clicked": found.after(window) }))
 }
 
 fn hover(args: &Value, window: &mut Window, cx: &mut App) -> Result<Value, String> {
@@ -313,9 +343,15 @@ async fn poll(
     limit: Duration,
     cx: &mut AsyncWindowContext,
 ) -> Result<Value, String> {
+    // The window must be open when the wait starts; after that, a dialog
+    // that closed holds nothing.
+    cx.update(|window, cx| {
+        render_frame(window, cx);
+        query.check_window(&snapshots(window))
+    })
+    .map_err(|_| CLOSED.to_owned())??;
     let deadline = cx.background_executor().now() + limit;
     loop {
-        // A dialog that isn't open (yet, or any more) holds nothing.
         let seen = cx
             .update(|window, cx| {
                 render_frame(window, cx);
@@ -443,14 +479,24 @@ fn press_key(window: &mut Window, key: Keystroke, cx: &mut App) {
 /// A native window (a file picker, an alert) holds the keyboard: the app is
 /// frontmost and its key window isn't one of GPUI's.
 #[cfg(not(test))]
-fn system_dialog_open() -> bool {
+fn system_dialog_open(_: &App) -> bool {
     native::key_window_is_foreign()
 }
 
-/// Test windows have no AppKit behind them.
+/// Test windows have no AppKit behind them: a test opens a "system dialog"
+/// at a time of its choosing with [`testing::SystemDialogAt`].
 #[cfg(test)]
-fn system_dialog_open() -> bool {
-    false
+fn system_dialog_open(cx: &App) -> bool {
+    cx.try_global::<testing::SystemDialogAt>()
+        .is_some_and(|at| cx.background_executor().now() >= at.0)
+}
+
+#[cfg(test)]
+pub mod testing {
+    /// A system dialog shows from this time on.
+    pub struct SystemDialogAt(pub std::time::Instant);
+
+    impl gpui_kit::Global for SystemDialogAt {}
 }
 
 #[cfg(not(test))]
