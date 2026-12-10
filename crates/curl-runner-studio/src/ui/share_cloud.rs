@@ -27,9 +27,9 @@ const DIALOG_W: f32 = 600.;
 const DIALOG_TOP: f32 = 40.;
 const COPIED_FOR: Duration = Duration::from_millis(1500);
 const FOOTER: &str = "They get each version you publish.";
-const RESTRICT_WARNING: &str = "The link will need sign-in. Anyone already using it who isn't on the list stops getting updates. Add them before you switch.";
-const ENTRY_HELP: &str = "Enter an email (jane@globex.com) or a domain (*@globex.com).";
-const OFFLINE: &str = "You're offline. Changes to sharing need curl-runner Cloud; this shows the last settings it saw.";
+pub(super) const RESTRICT_WARNING: &str = "The link will need sign-in. Anyone already using it who isn't on the list stops getting updates. Add them before you switch.";
+pub(super) const ENTRY_HELP: &str = "Enter an email (jane@globex.com) or a domain (*@globex.com).";
+pub(super) const OFFLINE: &str = "You're offline. Changes to sharing need curl-runner Cloud; this shows the last settings it saw.";
 
 /// The gallery description's limit, as the server's.
 const MAX_DESCRIPTION: usize = 500;
@@ -114,6 +114,13 @@ fn expiry_text(expires_at: Option<chrono::DateTime<Utc>>) -> String {
     }
 }
 
+/// The note a Free team sees under Restricted.
+pub(super) fn restricted_needs_team(team_name: &str) -> String {
+    format!(
+        "Restricted sharing needs the Team plan. Upgrade {team_name} to share only with people you name."
+    )
+}
+
 /// What the dialog was opened with.
 pub struct ShareSetup {
     pub link: CloudLink,
@@ -148,7 +155,7 @@ pub struct ShareCloudView {
     description: Entity<TextareaState>,
     editing_description: bool,
     setup: ShareSetup,
-    share: Option<TeamShare>,
+    pub(super) share: Option<TeamShare>,
     error: Option<BackendError>,
     confirm: Option<Confirm>,
     entry: Entity<InputState>,
@@ -212,7 +219,8 @@ impl ShareCloudView {
         }));
     }
 
-    fn took(&mut self, r: Result<TeamShare, BackendError>, cx: &mut Context<Self>) {
+    /// The server's answer: the sharing as it is now, or why not.
+    pub(super) fn took(&mut self, r: Result<TeamShare, BackendError>, cx: &mut Context<Self>) {
         self.busy = false;
         match r {
             Ok(s) => {
@@ -224,6 +232,12 @@ impl ShareCloudView {
             Err(e) => self.error = Some(e),
         }
         cx.notify();
+    }
+
+    /// A change is on its way to the server.
+    #[cfg(feature = "server")]
+    pub(super) fn busy(&self) -> bool {
+        self.busy
     }
 
     fn locked(&self) -> bool {
@@ -541,10 +555,7 @@ impl ShareCloudView {
                 d.child(note(
                     "info",
                     "share-cloud-free",
-                    format!(
-                        "Restricted sharing needs the Team plan. Upgrade {} to share only with people you name.",
-                        self.setup.team_name
-                    ),
+                    restricted_needs_team(&self.setup.team_name),
                     Some(
                         small_button("share-cloud-upgrade", "Upgrade")
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(ShareCloudEvent::Upgrade)))
@@ -1355,38 +1366,8 @@ impl Workspace {
     /// Share for a published folder (board ShareCloud), from the foot, the
     /// palette and the title bar's chip.
     pub(super) fn open_team_share(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.publish_applies() {
+        let Some(setup) = self.share_setup(cx) else {
             return;
-        }
-        let (Some(link), Some(account)) = (self.publish_link(cx), self.backend.account()) else {
-            return;
-        };
-        let Some(root) = self.state.collection.as_ref().map(|c| c.root.clone()) else {
-            return;
-        };
-        let team = account.teams.iter().find(|t| t.slug == link.team).cloned();
-        let cfg = curl_runner_core::cloud::load_cloud_config(&root)
-            .ok()
-            .flatten();
-        let name = cfg
-            .as_ref()
-            .and_then(|c| c.name.clone())
-            .or_else(|| self.collection_title())
-            .unwrap_or_else(|| link.slug.clone());
-        let setup = ShareSetup {
-            team_name: team
-                .as_ref()
-                .map_or_else(|| link.team.clone(), |t| t.name.clone()),
-            plan: team.as_ref().map_or(Plan::Free, |t| t.plan),
-            inputs: cfg
-                .map(|c| c.inputs.into_iter().map(|i| i.name).collect())
-                .unwrap_or_default(),
-            version: self.publish.current,
-            offline: self.connection() == Some(super::state::Connection::Offline),
-            gallery: self.backend.server() == crate::model::backend::Server::Cloud,
-            backend: self.backend.clone(),
-            link,
-            name,
         };
         let team_slug = setup.link.team.clone();
         let view = cx.new(|cx| ShareCloudView::new(setup, window, cx));
@@ -1432,6 +1413,41 @@ impl Workspace {
         self.publish.share_view = Some(view.downgrade());
     }
 
+    /// What Share opens with for the open folder: its link on the current
+    /// server, team and plan; `None` when it doesn't publish there.
+    pub(super) fn share_setup(&self, cx: &App) -> Option<ShareSetup> {
+        if !self.publish_applies() {
+            return None;
+        }
+        let link = self.publish_link(cx)?;
+        let account = self.backend.account()?;
+        let root = self.state.collection.as_ref()?.root.clone();
+        let team = account.teams.iter().find(|t| t.slug == link.team).cloned();
+        let cfg = curl_runner_core::cloud::load_cloud_config(&root)
+            .ok()
+            .flatten();
+        let name = cfg
+            .as_ref()
+            .and_then(|c| c.name.clone())
+            .or_else(|| self.collection_title())
+            .unwrap_or_else(|| link.slug.clone());
+        Some(ShareSetup {
+            team_name: team
+                .as_ref()
+                .map_or_else(|| link.team.clone(), |t| t.name.clone()),
+            plan: team.as_ref().map_or(Plan::Free, |t| t.plan),
+            inputs: cfg
+                .map(|c| c.inputs.into_iter().map(|i| i.name).collect())
+                .unwrap_or_default(),
+            version: self.publish.current,
+            offline: self.connection() == Some(super::state::Connection::Offline),
+            gallery: self.backend.server() == crate::model::backend::Server::Cloud,
+            backend: self.backend.clone(),
+            link,
+            name,
+        })
+    }
+
     /// Share from the palette: a published folder's.
     pub(super) fn share_from_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.publish_applies() && self.publish.current.is_some() {
@@ -1439,8 +1455,8 @@ impl Workspace {
         }
     }
 
-    /// The open Share dialog (tests).
-    #[cfg(all(test, feature = "server"))]
+    /// The open Share dialog.
+    #[cfg(feature = "server")]
     pub(super) fn team_share_view(&self) -> Option<Entity<ShareCloudView>> {
         self.publish
             .share_view
