@@ -41,11 +41,13 @@ The first time a program connects, the studio asks **Allow {client} to control c
 - **Always allow** remembers the name the assistant reports, not a verified program. Any program running as your user that reports the same name connects without asking.
 - **Deny** refuses it.
 
+A program that reports no name shows as **Unknown client** and can only be allowed once.
+
 An unanswered prompt counts as a denial after two minutes. Remembered programs are listed in the AI assistants card, each with a **Remove** button, and **Forget all** clears the list. While an assistant is connected, the title bar shows an **AI connected** badge.
 
 ## What an assistant can do [#tools]
 
-The assistant sees these tools. It handles one call at a time. Tools that wait take an optional `timeout_secs` (default 60, at most 600), and the work keeps running after a timeout.
+The assistant sees these tools. It handles one call at a time. Tools that wait take an optional `timeout_secs` (default 60, at most 600), and the work keeps running after a timeout. An answer of `{"busy": true}` means nothing was done: the same work is already in progress.
 
 ### Status and collections [#tools-status]
 
@@ -70,7 +72,7 @@ The assistant sees these tools. It handles one call at a time. Tools that wait t
 | `new_folder` | Makes a folder. |
 | `rename` | Renames a file or folder in place. |
 | `duplicate` | Copies a request file. Never overwrites. |
-| `delete` | Deletes a file, or a folder and everything in it. |
+| `delete` | Deletes a file, or a folder and everything in it. Refuses while a file in it has unsaved changes. |
 | `import` | Imports pasted curl commands or a Postman collection. |
 | `problems` | The editor's problems for one file or the whole collection. |
 
@@ -99,7 +101,7 @@ The assistant sees these tools. It handles one call at a time. Tools that wait t
 | --- | --- |
 | `publish` | Publishes the folder as a new version. |
 | `share_status` | Who can open the published collection. |
-| `update_share` | Changes access and the people list. Cutting off a public share needs `confirm`. |
+| `update_share` | Changes access and the people list. Making a public share restricted needs `confirm`. |
 | `received_updates` | Copies shared with you and any newer version offered. |
 | `take_update` | Updates a received copy. Replacing files you changed needs `replace_changes`. |
 
