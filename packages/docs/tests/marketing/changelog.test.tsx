@@ -506,9 +506,28 @@ describe('rss.xml', () => {
   });
 
   it('has one item per release (newest 20) linking to the changelog anchor', async () => {
+    const all = getReleases();
     const xml = await (await GET()).text();
     const items = xml.match(/<item>/g) ?? [];
-    expect(items).toHaveLength(Math.min(20, getReleases().length));
+    expect(items).toHaveLength(Math.min(20, all.length));
+    const anchor = (v: string) => `<link>https://www.curl-runner.com/changelog#${v}</link>`;
+    expect(xml).toContain(anchor(all[0].version));
+    if (all.length > 20) {
+      expect(xml).toContain(anchor(all[19].version));
+      expect(xml).not.toContain(anchor(all[20].version));
+    }
+  });
+
+  it('describes each release from its changelog entries', async () => {
+    // From 2.1.0 down, so 2.1.0 stays inside the newest 20 as releases are added.
+    const all = getReleases();
+    releasesOverride.mockReturnValue(all.slice(all.findIndex((r) => r.version === '2.1.0')));
+    let xml: string;
+    try {
+      xml = await (await GET()).text();
+    } finally {
+      releasesOverride.mockReset();
+    }
     expect(xml).toContain('<link>https://www.curl-runner.com/changelog#2.1.0</link>');
     expect(xml).toContain('<title>curl-runner 2.1.0: Install with Homebrew</title>');
     expect(xml).toContain('<pubDate>Wed, 28 Oct 2026 13:42:19 GMT</pubDate>');
