@@ -321,11 +321,18 @@ mod server {
     use crate::model::backend::{
         BundleFile, CollectionKey, CollectionSource, ShareUpdate, SyncFile,
     };
+    use crate::ui::open_shared::Step;
     use futures::executor::block_on;
 
     const SHIPPING_LINK: &str =
         "curl-runner://open?server=https%3A%2F%2Fapi.mock.curl-runner.test&share=crsl_7Kx2Qm";
     const TOKEN: &str = "sk-live-customer-4242";
+
+    fn dialog_open(cx: &mut TestAppContext, f: &Fixture) -> bool {
+        use gpui_kit::component::WindowExt as _;
+        cx.update_window(f.window, |_, window, cx| window.has_active_dialog(cx))
+            .unwrap()
+    }
 
     #[gpui_kit::test]
     fn open_shared_link_adds_a_copy(cx: &mut TestAppContext) {
@@ -376,36 +383,9 @@ mod server {
             json!({"url": SHIPPING_LINK, "variables": {"NOPE": "x"}}),
         ));
         assert!(e.contains("doesn't ask for NOPE"), "{e}");
-        // A failed call takes its dialog away.
-        assert!(f.ws.read_with(cx, |ws, _| ws.open_shared_view().is_none()));
-        // One the user opened isn't replaced.
-        cx.update_window(f.window, |_, window, cx| {
-            f.ws.update(cx, |ws, cx| ws.open_shared(None, window, cx))
-        })
-        .unwrap();
-        let busy = ok(call(
-            cx,
-            &f,
-            "open_shared_link",
-            json!({"url": SHIPPING_LINK}),
-        ));
-        assert_eq!(busy["busy"], true, "{busy}");
-        assert!(
-            busy["message"]
-                .as_str()
-                .unwrap()
-                .contains("finish or close it")
-        );
-        cx.update_window(f.window, |_, window, cx| {
-            f.ws.update(cx, |ws, cx| {
-                if let Some(v) = ws.open_shared_view() {
-                    v.update(cx, |v, cx| v.close(cx));
-                }
-                let _ = window;
-            })
-        })
-        .unwrap();
-        cx.run_until_parked();
+        // Failed calls leave their dialog up; the next call took it over.
+        assert!(f.ws.read_with(cx, |ws, _| ws.open_shared_view().is_some()));
+        assert!(dialog_open(cx, &f));
         // The Add held in flight: a second call answers busy, as the
         // dialog's Add waits.
         f.backend.dev().unwrap().hold_updates(true);
@@ -448,6 +428,47 @@ mod server {
             std::fs::read_to_string(PathBuf::from(added["root"].as_str().unwrap()).join(".env"))
                 .unwrap_or_default();
         assert!(!env.contains(TOKEN), "{env}");
+    }
+
+    #[gpui_kit::test]
+    fn open_shared_link_is_busy_while_the_user_has_the_dialog(cx: &mut TestAppContext) {
+        let f = open(cx);
+        cx.update_window(f.window, |_, window, cx| {
+            f.ws.update(cx, |ws, cx| ws.open_shared(None, window, cx))
+        })
+        .unwrap();
+        let busy = ok(call(
+            cx,
+            &f,
+            "open_shared_link",
+            json!({"url": SHIPPING_LINK}),
+        ));
+        assert_eq!(busy["busy"], true, "{busy}");
+        let message = busy["message"].as_str().unwrap();
+        assert!(message.contains("finish or close it"), "{message}");
+        // Left as the user had it: on the paste step, nothing resolved.
+        let view = f.ws.read_with(cx, |ws, _| ws.open_shared_view()).unwrap();
+        assert_eq!(view.read_with(cx, |v, _| v.step()), Step::Paste);
+    }
+
+    #[gpui_kit::test]
+    fn a_failed_call_leaves_a_dialog_opened_over_it(cx: &mut TestAppContext) {
+        use gpui_kit::component::WindowExt as _;
+        let f = open(cx);
+        let slot = start(cx, &f, "open_shared_link", json!({"url": SHIPPING_LINK}));
+        // The user opens another dialog while the link resolves.
+        cx.update_window(f.window, |_, window, cx| {
+            window.open_dialog(cx, |d, _, _| d.title("Mine"))
+        })
+        .unwrap();
+        let e = err(answer(cx, &f, &slot).expect("answered"));
+        assert!(e.contains("API_TOKEN"), "{e}");
+        // Both still up: the user's on top, the flow under it, wired.
+        cx.update_window(f.window, |_, window, cx| window.close_dialog(cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert!(dialog_open(cx, &f), "the flow is still open");
+        assert!(f.ws.read_with(cx, |ws, _| ws.open_shared_view().is_some()));
     }
 
     #[gpui_kit::test]

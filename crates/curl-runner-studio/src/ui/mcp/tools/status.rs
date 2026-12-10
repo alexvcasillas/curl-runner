@@ -646,6 +646,13 @@ mod server {
         }))
     }
 
+    /// The Open a shared link dialog a tool call opened, by its view: a
+    /// later call may take it over; one the user opened it leaves alone.
+    #[derive(Default)]
+    struct ToolOpened(Option<gpui_kit::EntityId>);
+
+    impl gpui_kit::Global for ToolOpened {}
+
     /// Where the flow stands once the link is resolved.
     enum Resolved {
         Failed(String),
@@ -683,40 +690,35 @@ mod server {
                 ));
             }
         };
-        // As the dialog's buttons: nothing new while one resolves or adds;
-        // and a dialog the user is filling in isn't replaced.
+        // As the dialog's buttons: nothing new while one resolves or adds.
+        // A dialog the user opened isn't replaced; one a tool call opened
+        // (and left up, failed) takes the new link, as a second link does.
         if let Some(view) = ws.open_shared_view() {
             let message = if view.read(cx).busy() {
-                "A shared link is still opening or being added."
+                Some("A shared link is still opening or being added.")
+            } else if cx.try_global::<ToolOpened>().and_then(|t| t.0) != Some(view.entity_id()) {
+                Some(
+                    "The Open a shared link dialog is open in the studio: finish or close it first.",
+                )
             } else {
-                "The Open a shared link dialog is open in the studio: finish or close it first."
+                None
             };
-            return ToolOutcome::Done(ToolResult::Ok(json!({"busy": true, "message": message})));
+            if let Some(message) = message {
+                return ToolOutcome::Done(ToolResult::Ok(
+                    json!({"busy": true, "message": message}),
+                ));
+            }
         }
         if let Err(e) = refuse_unsaved(ws) {
             return ToolOutcome::Done(ToolResult::Error(e));
         }
-        let view = ws.open_shared(Some(url), window, cx).downgrade();
+        let view = ws.open_shared(Some(url), window, cx);
+        cx.set_global(ToolOpened(Some(view.entity_id())));
+        let view = view.downgrade();
         let limit = super::super::super::timeout(args);
         ToolOutcome::Wait(cx.spawn_in(window, async move |this, cx| {
             let deadline = cx.background_executor().now() + limit;
-            let added = add_link(&this, view.clone(), values, deadline, cx).await;
-            // A failed call takes its dialog away if it is still the one on
-            // top, unless an Add is still in flight or the link waits for
-            // the user to sign in. (A landed Add closes it itself.)
-            if added.is_err() {
-                let _ = this.update_in(cx, |_, window, cx| {
-                    if let Some(view) = view.upgrade() {
-                        let v = view.read(cx);
-                        let on_top =
-                            v.focus.contains_focused(window, cx) || window.focused(cx).is_none();
-                        if on_top && !v.busy() && v.needs_sign_in().is_none() {
-                            view.update(cx, |v, cx| v.close(cx));
-                        }
-                    }
-                });
-            }
-            into_result(added)
+            into_result(add_link(&this, view, values, deadline, cx).await)
         }))
     }
 
@@ -728,17 +730,12 @@ mod server {
         cx: &mut AsyncWindowContext,
     ) -> Result<Value, String> {
         const GONE: &str = "The Open a shared link dialog was closed.";
-        let resolved = until(ws, deadline, cx, |_, window, cx| {
+        let resolved = until(ws, deadline, cx, |_, _, cx| {
             let Some(view) = view.upgrade() else {
                 return Some(Resolved::Failed(GONE.into()));
             };
             if view.read(cx).busy() {
                 return None;
-            }
-            // Resolved, off the link field: the dialog holds the focus, as a
-            // deep link's review does.
-            if view.read(cx).step() != Step::Paste {
-                view.read(cx).focus.clone().focus(window, cx);
             }
             let v = view.read(cx);
             Some(if let Some(e) = v.error() {
