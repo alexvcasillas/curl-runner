@@ -36,27 +36,12 @@ impl Backend for NoServer {
     fn account_on(&self, _: &str) -> Option<Account> {
         None
     }
-    fn sync_status(&self, _: &CollectionKey) -> SyncStatus {
-        SyncStatus::Off
-    }
     fn sync(
         &self,
         _: &CollectionKey,
         _: &[SyncFile],
         _: &[SyncDeletion],
     ) -> BoxFut<'_, SyncReport> {
-        unavailable()
-    }
-    fn share_settings(&self, _: &CollectionKey) -> BoxFut<'_, ShareSettings> {
-        unavailable()
-    }
-    fn update_share(&self, _: &CollectionKey, _: ShareUpdate) -> BoxFut<'_, ShareSettings> {
-        unavailable()
-    }
-    fn invite(&self, _: &CollectionKey, _: &str) -> BoxFut<'_, Person> {
-        unavailable()
-    }
-    fn remove_person(&self, _: &CollectionKey, _: &str) -> BoxFut<'_, ()> {
         unavailable()
     }
     fn resolve_link(&self, _: &ShareLink) -> BoxFut<'_, SharedCollection> {
@@ -109,10 +94,6 @@ mod tests {
         assert!(unavailable(b.complete_sign_in(&callback)));
         assert!(unavailable(b.sign_out(CLOUD_URL)));
         assert!(unavailable(b.sync(&key, &[], &[])));
-        assert!(unavailable(b.share_settings(&key)));
-        assert!(unavailable(b.update_share(&key, ShareUpdate::default())));
-        assert!(unavailable(b.invite(&key, "a@b.c")));
-        assert!(unavailable(b.remove_person(&key, "a@b.c")));
         let link =
             ShareLink::parse("curl-runner://open?server=https%3A%2F%2Fapi.x.test&share=crsl_t")
                 .unwrap();
@@ -131,7 +112,6 @@ mod tests {
         assert!(unavailable(b.update_received(share)));
         assert_eq!(b.account(), None);
         assert_eq!(b.account_on(CLOUD_URL), None);
-        assert_eq!(b.sync_status(&key), SyncStatus::Off);
         assert!(b.received().is_empty());
         assert!(b.dev().is_none());
         assert_eq!(

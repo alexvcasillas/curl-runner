@@ -1432,15 +1432,10 @@ impl Workspace {
         self.publish.share_view = Some(view.downgrade());
     }
 
-    /// Share from the palette: the server's for a published folder, else
-    /// the sync-era dialog.
+    /// Share from the palette: a published folder's.
     pub(super) fn share_from_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.publish_applies() {
-            if self.publish.current.is_some() {
-                self.open_team_share(window, cx);
-            }
-        } else {
-            self.open_share(window, cx);
+        if self.publish_applies() && self.publish.current.is_some() {
+            self.open_team_share(window, cx);
         }
     }
 

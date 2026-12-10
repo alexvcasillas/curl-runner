@@ -1,5 +1,5 @@
 use super::{ENTRY_HELP, ShareCloudView, Workspace};
-use crate::model::backend::{Backend, LinkAccess, ShareChange, publishing_test_backend, testing};
+use crate::model::backend::{Backend, LinkAccess, ShareChange, test_backend, testing};
 use crate::model::publish::CloudLink;
 use crate::ui::state::{Connection, StateStore};
 use crate::ui::workspace::test_secrets;
@@ -32,7 +32,7 @@ fn open(
         "cloud:\n  collection: pay\n  name: Payments API\n  inputs:\n    - name: BASE_URL\n    - name: API_TOKEN\n      secret: true\n",
     )
     .unwrap();
-    let backend = publishing_test_backend();
+    let backend = test_backend();
     testing::sign_in(&*backend);
     backend.dev().unwrap().seed_published(
         team,

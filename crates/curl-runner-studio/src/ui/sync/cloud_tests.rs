@@ -2,9 +2,7 @@
 //! Cloud): two-way sync, the sync foot, and the periodic check.
 
 use super::{SyncLine, Workspace};
-use crate::model::backend::{
-    Backend, BundleFile, CollectionSource, publishing_test_backend, testing,
-};
+use crate::model::backend::{Backend, BundleFile, CollectionSource, test_backend, testing};
 use crate::model::publish::CloudLink;
 use crate::model::settings::CheckEvery;
 use crate::ui::state::{Connection, StateStore};
@@ -31,7 +29,7 @@ struct Open {
 fn open(cx: &mut TestAppContext, source: CollectionSource, check: CheckEvery) -> Open {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.yaml"), REQUEST).unwrap();
-    let backend = publishing_test_backend();
+    let backend = test_backend();
     testing::sign_in(&*backend);
     let files = vec![BundleFile {
         path: "a.yaml".into(),

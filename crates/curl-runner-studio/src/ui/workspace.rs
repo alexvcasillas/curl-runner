@@ -7,7 +7,7 @@ use super::app::{
     Rerun, RunActive, RunCollection, RunRequestUnderCursor, SaveFile, ShareCollection, Stop,
     SwitchCollection, ToggleProblems, Walkthrough, ui_font,
 };
-use super::collection_settings::{CollectionSettings, EnvStatus, SettingsEvent, Sharing};
+use super::collection_settings::{CollectionSettings, EnvStatus, SettingsEvent};
 use super::diagnostic_popover::DiagnosticHover;
 use super::diagnostics_view::DiagnosticsView;
 use super::first_launch::{FirstLaunchEvent, FirstLaunchView};
@@ -128,11 +128,6 @@ pub struct Workspace {
     /// it to disk on each change.
     pub(super) notes: Entity<CollectionMeta>,
     _notes_saved: Option<Subscription>,
-    /// The notes' share-relevant part (secret marks, variables) as last
-    /// seen: a change sends the share's variables again.
-    pub(super) shared_notes: Option<SharedNotes>,
-    /// The share's variables, going again shortly (debounced).
-    pub(super) variables_resend: Option<Task<()>>,
     /// How many times the notes were written (tests count them).
     #[cfg(test)]
     pub(super) notes_saves: usize,
@@ -203,13 +198,6 @@ pub struct Workspace {
     pub(super) sync: super::sync::SyncState,
     /// Publishing the open folder: the foot's line and the job.
     pub(super) publish: super::publish::PublishUi,
-    /// The Share dialog, while it is open.
-    /// Held by the dialog itself, so any close drops it.
-    pub(super) share_view: Option<WeakEntity<super::share_dialog::ShareView>>,
-    pub(super) _share_events: Option<Subscription>,
-    /// The open collection's share: its calls outlive the dialog.
-    pub(super) share_sync: Option<Entity<super::share_sync::ShareSync>>,
-    pub(super) _share_sync_events: Option<Subscription>,
     /// The Open a shared link flow, while it is open (held by its dialog).
     pub(super) open_shared: Option<WeakEntity<super::open_shared::OpenSharedView>>,
     /// The open flow's dialog focus: holding the focus, it is the dialog on
@@ -332,8 +320,6 @@ impl Workspace {
             secret_cache: Arc::new(CachedSecrets::new(secrets.clone())),
             notes: cx.new(|_| CollectionMeta::default()),
             _notes_saved: None,
-            shared_notes: None,
-            variables_resend: None,
             #[cfg(test)]
             notes_saves: 0,
             settings_view: None,
@@ -373,10 +359,6 @@ impl Workspace {
             tour_status: Default::default(),
             sync: Default::default(),
             publish: Default::default(),
-            share_view: None,
-            _share_events: None,
-            share_sync: None,
-            _share_sync_events: None,
             open_shared: None,
             open_shared_focus: None,
             _open_shared_events: None,
@@ -489,8 +471,6 @@ impl Workspace {
         // Settings would still list the previous collection's credentials.
         self.close_app_settings();
         self.settings_origin = None;
-        self.shared_notes = Some(SharedNotes::of(&meta));
-        self.variables_resend = None;
         self.notes = cx.new(|_| meta);
         self._notes_saved = Some(
             cx.observe_in(&self.notes, window, |this, notes, window, cx| {
@@ -810,11 +790,6 @@ impl Workspace {
                 h.set_marked(marked);
                 h.set_shared(shared);
             });
-        }
-        let seen = SharedNotes::of(self.notes.read(cx));
-        if self.shared_notes.as_ref() != Some(&seen) {
-            self.shared_notes = Some(seen);
-            self.variables_changed(window, cx);
         }
         self.refresh_vars(cx);
     }
@@ -1702,23 +1677,6 @@ pub(super) fn wait_for_run(cx: &mut gpui_kit::TestAppContext, ws: &Entity<Worksp
 /// Changes the collection's notes in place. Their observers (the workspace
 /// saves them; the page and the share redraw) hear of it only when
 /// something changed. Returns whether it did.
-/// What of the notes a share sends: secret marks and each variable's notes
-/// (description, required, Share default, lock).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct SharedNotes {
-    secret_names: Vec<String>,
-    vars: std::collections::BTreeMap<String, crate::model::collection_meta::VarMeta>,
-}
-
-impl SharedNotes {
-    pub(super) fn of(meta: &CollectionMeta) -> SharedNotes {
-        SharedNotes {
-            secret_names: meta.secret_names.clone(),
-            vars: meta.vars.clone(),
-        }
-    }
-}
-
 pub(super) fn edit_notes(
     notes: &Entity<CollectionMeta>,
     cx: &mut App,

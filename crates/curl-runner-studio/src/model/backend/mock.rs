@@ -9,15 +9,19 @@
 use super::fixtures::{self, CONFLICT_AUTHOR};
 use super::{
     Access, Account, AuthCallback, Backend, BackendError, BoxFut, CollectionKey, Conflict,
-    ConnectionInfo, DevControls, DevToggles, Expiry, LinkAccess, PendingSignIns, Person,
-    ReceivedShare, Role, Server, ShareLink, ShareSettings, ShareUpdate, SharedCollection,
-    SharedSnapshot, SharedVar, SignInMethod, SyncDeletion, SyncFile, SyncReport, SyncStatus,
+    ConnectionInfo, DevControls, DevToggles, LinkAccess, PendingSignIns, Person, ReceivedShare,
+    Server, ShareLink, SharedCollection, SharedSnapshot, SharedVar, SignInMethod, SyncDeletion,
+    SyncFile, SyncReport,
 };
 use super::{
     BundleFile, CollectionSource, PublishRequest, PublishResponse, RemoteCollection, VersionSummary,
 };
+#[cfg(test)]
+use super::{Expiry, Role, ShareSettings, ShareUpdate};
 use super::{ShareChange, ShareEntry, TeamShare};
-use chrono::{DateTime, Days, NaiveDate, Utc};
+#[cfg(test)]
+use chrono::Days;
+use chrono::{DateTime, NaiveDate, Utc};
 use curl_runner_cloud_proto::{GitMeta, PublishStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
@@ -36,8 +40,10 @@ const STATE_FILE: &str = "mock-backend.json";
 /// Recorded arguments kept (oldest dropped first).
 const RECORD_CAP: usize = 2000;
 /// How long a new link lasts (the Share board's default).
+#[cfg(test)]
 const DEFAULT_EXPIRY_DAYS: u32 = 30;
 /// The server the mock's links name.
+#[cfg(test)]
 pub const MOCK_SERVER: &str = "https://api.mock.curl-runner.test";
 
 pub struct MockBackend {
@@ -51,8 +57,6 @@ pub struct MockBackend {
     gate: Arc<Gate>,
     /// The sign-ins started and not yet answered (not persisted).
     pending: PendingSignIns,
-    /// Publishes folders (as the real server) instead of syncing them.
-    publishing: bool,
     /// The next `publish` fails with this (tests and the dev menu).
     refuse_publish: Mutex<Option<BackendError>>,
 }
@@ -112,9 +116,9 @@ struct State {
     synced: BTreeMap<String, ServerCollection>,
     /// Bumped per generated token.
     seq: u64,
-    /// Published collections, by `team/slug` (publishing mode).
+    /// Published collections, by `team/slug`.
     published: BTreeMap<String, PublishedCollection>,
-    /// Their sharing, by `team/slug` (publishing mode).
+    /// Their sharing, by `team/slug`.
     team_shares: BTreeMap<String, MockTeamShare>,
 }
 
@@ -250,16 +254,8 @@ impl MockBackend {
             log: Mutex::default(),
             gate: Arc::default(),
             pending: PendingSignIns::default(),
-            publishing: false,
             refuse_publish: Mutex::default(),
         }
-    }
-
-    /// The mock as the real server behaves today: folders publish, nothing
-    /// syncs (`CURL_RUNNER_STUDIO_MOCK=publish`).
-    pub fn publishing(mut self) -> MockBackend {
-        self.publishing = true;
-        self
     }
 
     /// The next publish fails with `err`.
@@ -388,6 +384,7 @@ fn rel_key(rel: &Path) -> String {
 }
 
 /// `crsl_` and 6 base62 chars from the collection, a counter and the clock.
+#[cfg(test)]
 fn new_token(id: &str, seq: u64) -> String {
     const ALPHABET: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
     let nanos = std::time::SystemTime::now()
@@ -404,6 +401,7 @@ fn new_token(id: &str, seq: u64) -> String {
     format!("crsl_{tail}")
 }
 
+#[cfg(test)]
 fn expiry_date(e: Expiry) -> Option<NaiveDate> {
     match e {
         Expiry::Days(n) => Utc::now()
@@ -415,6 +413,7 @@ fn expiry_date(e: Expiry) -> Option<NaiveDate> {
 
 /// A secret never carries a default (nor a lock), whatever the caller
 /// sent; a lock needs a default.
+#[cfg(test)]
 fn scrub(vars: Vec<SharedVar>) -> Vec<SharedVar> {
     vars.into_iter()
         .map(|mut v| {
@@ -427,6 +426,7 @@ fn scrub(vars: Vec<SharedVar>) -> Vec<SharedVar> {
         .collect()
 }
 
+#[cfg(test)]
 fn owner(account: &Account) -> Person {
     Person {
         name: account.name.clone(),
@@ -436,6 +436,7 @@ fn owner(account: &Account) -> Person {
     }
 }
 
+#[cfg(test)]
 fn settings_of(share: &OwnedShare) -> ShareSettings {
     ShareSettings {
         link: Some(format!(
@@ -450,6 +451,7 @@ fn settings_of(share: &OwnedShare) -> ShareSettings {
 }
 
 /// The share of `key`, made on first use (a link that lasts 30 days).
+#[cfg(test)]
 fn share_mut<'s>(s: &'s mut State, key: &CollectionKey, account: &Account) -> &'s mut OwnedShare {
     let seq = s.seq;
     let share = s
@@ -705,11 +707,8 @@ impl Backend for MockBackend {
         })
     }
 
-    fn team_sync(&self) -> bool {
-        !self.publishing
-    }
     fn publishes(&self) -> bool {
-        self.publishing
+        true
     }
     fn remote_collection(&self, team: &str, slug: &str) -> BoxFut<'_, Option<RemoteCollection>> {
         self.record(format!("remote_collection({team:?}, {slug:?})"));
@@ -1045,27 +1044,6 @@ impl Backend for MockBackend {
             .collect()
     }
 
-    fn sync_status(&self, collection: &CollectionKey) -> SyncStatus {
-        let s = self.state();
-        if account_of(&s).is_none() {
-            return SyncStatus::Off;
-        }
-        let Some(col) = s.synced.get(&collection.id) else {
-            return SyncStatus::Off;
-        };
-        match col.synced_at {
-            Some(at) => {
-                let done = s.synced.values().filter(|c| c.synced_at.is_some());
-                SyncStatus::Synced {
-                    at,
-                    collections: done.clone().count(),
-                    requests: done.map(|c| c.files.len()).sum(),
-                }
-            }
-            None => SyncStatus::Off,
-        }
-    }
-
     fn sync(
         &self,
         collection: &CollectionKey,
@@ -1191,117 +1169,6 @@ impl Backend for MockBackend {
         })
     }
 
-    fn share_settings(&self, collection: &CollectionKey) -> BoxFut<'_, ShareSettings> {
-        self.record(format!("share_settings({collection:?})"));
-        let key = collection.clone();
-        self.call(false, move |s| {
-            let account = signed_in(s)?;
-            Ok(match s.shares.get(&key.id) {
-                Some(share) => settings_of(share),
-                None => ShareSettings {
-                    link: None,
-                    access: Access::default(),
-                    expires: None,
-                    people: vec![owner(&account)],
-                    variables: Vec::new(),
-                },
-            })
-        })
-    }
-
-    fn update_share(
-        &self,
-        collection: &CollectionKey,
-        update: ShareUpdate,
-    ) -> BoxFut<'_, ShareSettings> {
-        self.record(format!("update_share({collection:?}, {update:?})"));
-        let key = collection.clone();
-        let answer = self.call(true, move |s| {
-            let account = signed_in(s)?;
-            let seq = s.seq;
-            let share = share_mut(s, &key, &account);
-            if let Some(access) = update.access {
-                share.access = access;
-            }
-            if let Some(e) = update.expires {
-                share.expires = expiry_date(e);
-            }
-            if let Some(vars) = update.variables {
-                share.variables = scrub(vars);
-            }
-            if update.reset_link {
-                share.token = new_token(&key.id, seq + 1);
-            }
-            let settings = settings_of(share);
-            s.seq += 1;
-            Ok(settings)
-        });
-        let gate = GateOpen(self.gate.clone());
-        Box::pin(async move {
-            let out = answer.await;
-            gate.await;
-            out
-        })
-    }
-
-    /// Inviting to a collection that has no share yet creates its link.
-    fn invite(&self, collection: &CollectionKey, email: &str) -> BoxFut<'_, Person> {
-        self.record(format!("invite({collection:?}, {email:?})"));
-        let (key, email) = (collection.clone(), email.trim().to_string());
-        self.call(true, move |s| {
-            let account = signed_in(s)?;
-            let valid = email
-                .split_once('@')
-                .is_some_and(|(user, host)| !user.is_empty() && host.contains('.'))
-                && !email.contains(char::is_whitespace);
-            if !valid {
-                return Err(BackendError::Invalid("Enter an email address.".into()));
-            }
-            let share = share_mut(s, &key, &account);
-            if share
-                .people
-                .iter()
-                .any(|p| p.email.eq_ignore_ascii_case(&email))
-            {
-                return Err(BackendError::Invalid(format!(
-                    "{email} already has access."
-                )));
-            }
-            let user = email.split('@').next().unwrap_or_default();
-            let mut name: Vec<char> = user.chars().collect();
-            if let Some(c) = name.first_mut() {
-                *c = c.to_ascii_uppercase();
-            }
-            let person = Person {
-                name: name.into_iter().collect(),
-                email,
-                role: Role::Viewer,
-                invited: true,
-            };
-            share.people.push(person.clone());
-            Ok(person)
-        })
-    }
-
-    fn remove_person(&self, collection: &CollectionKey, email: &str) -> BoxFut<'_, ()> {
-        self.record(format!("remove_person({collection:?}, {email:?})"));
-        let (key, email) = (collection.clone(), email.trim().to_string());
-        self.call(true, move |s| {
-            signed_in(s)?;
-            let share = s.shares.get_mut(&key.id).ok_or(BackendError::NotFound)?;
-            let at = share
-                .people
-                .iter()
-                .position(|p| p.email.eq_ignore_ascii_case(&email))
-                .ok_or(BackendError::NotFound)?;
-            if share.people[at].role == Role::Owner {
-                return Err(BackendError::Invalid("The owner keeps access.".into()));
-            }
-            share.people.remove(at);
-            Ok(())
-        })
-    }
-
     /// A restricted link (`InvitedOnly`) needs a session on its server;
     /// the mock does not check the invite list against it.
     fn resolve_link(&self, link: &ShareLink) -> BoxFut<'_, SharedCollection> {
@@ -1404,6 +1271,42 @@ impl Backend for MockBackend {
 }
 
 impl DevControls for MockBackend {
+    #[cfg(test)]
+    fn update_share(
+        &self,
+        collection: &CollectionKey,
+        update: ShareUpdate,
+    ) -> BoxFut<'_, ShareSettings> {
+        self.record(format!("update_share({collection:?}, {update:?})"));
+        let key = collection.clone();
+        let answer = self.call(true, move |s| {
+            let account = signed_in(s)?;
+            let seq = s.seq;
+            let share = share_mut(s, &key, &account);
+            if let Some(access) = update.access {
+                share.access = access;
+            }
+            if let Some(e) = update.expires {
+                share.expires = expiry_date(e);
+            }
+            if let Some(vars) = update.variables {
+                share.variables = scrub(vars);
+            }
+            if update.reset_link {
+                share.token = new_token(&key.id, seq + 1);
+            }
+            let settings = settings_of(share);
+            s.seq += 1;
+            Ok(settings)
+        });
+        let gate = GateOpen(self.gate.clone());
+        Box::pin(async move {
+            let out = answer.await;
+            gate.await;
+            out
+        })
+    }
+
     #[cfg(test)]
     fn seed_published(
         &self,

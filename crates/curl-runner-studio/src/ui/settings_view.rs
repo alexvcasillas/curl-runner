@@ -20,9 +20,7 @@ use super::settings_kit::{
 };
 use super::sign_in::SETUP_GUIDE_URL;
 use super::workspace::notify_error;
-use crate::model::backend::{
-    Account, Backend, BackendError, CollectionKey, Server, SyncStatus, method_label,
-};
+use crate::model::backend::{Account, Backend, BackendError, CollectionKey, Server, method_label};
 use crate::model::environments::{env_file, is_secret, list_environments};
 use crate::model::history::relative_time;
 use crate::model::secrets::{SecretStore, service_name};
@@ -1154,13 +1152,8 @@ fn account_line(a: &Account) -> Div {
 
 /// The Sync card's status line: its dot's token and text. What waits,
 /// whether this client is offline and its conflicts come from `line`, the
-/// workspace's own state (the footer's); the server adds only what it knows
-/// once synced: how many collections and requests it has.
-pub fn sync_line(
-    line: &SyncLine,
-    server: &SyncStatus,
-    now: DateTime<Utc>,
-) -> (&'static str, String) {
+/// workspace's own state (the footer's).
+pub fn sync_line(line: &SyncLine, now: DateTime<Utc>) -> (&'static str, String) {
     let changes = |n: usize| {
         if n == 1 {
             "1 change".to_string()
@@ -1171,38 +1164,12 @@ pub fn sync_line(
     let when =
         |at: &DateTime<Utc>| relative_time(at.with_timezone(&Local), now.with_timezone(&Local));
     match line {
-        SyncLine::LocalOnly => (
-            "text-tertiary",
-            "Not synced · collections stay on this Mac".into(),
-        ),
+        // Say why, rather than a dead button.
+        SyncLine::LocalOnly => ("text-tertiary", NOT_SYNCED.into()),
         SyncLine::NotSynced => ("text-tertiary", "Not synced yet".into()),
         SyncLine::NotLinked => ("text-tertiary", "Not linked to a share".into()),
         SyncLine::Syncing => ("text-tertiary", "Syncing…".into()),
-        SyncLine::Synced(at) => match server {
-            SyncStatus::Synced {
-                collections,
-                requests,
-                ..
-            } => {
-                let plural = |n: usize, one: &str| {
-                    if n == 1 {
-                        format!("1 {one}")
-                    } else {
-                        format!("{n} {one}s")
-                    }
-                };
-                (
-                    "success",
-                    format!(
-                        "Synced {} · {} · {}",
-                        when(at),
-                        plural(*collections, "collection"),
-                        plural(*requests, "request")
-                    ),
-                )
-            }
-            SyncStatus::Off => ("success", format!("Synced {}", when(at))),
-        },
+        SyncLine::Synced(at) => ("success", format!("Synced {}", when(at))),
         SyncLine::Waiting(n) => ("warning", format!("{} waiting to sync", changes(*n))),
         SyncLine::Offline(0) => ("text-tertiary", "Offline".into()),
         SyncLine::Offline(n) => (
@@ -1492,20 +1459,10 @@ impl SettingsView {
     /// the two switches.
     fn render_sync(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let backend = &self.accounts.backend;
-        let server = self
-            .accounts
-            .key
-            .as_ref()
-            .map_or(SyncStatus::Off, |k| backend.sync_status(k));
-        // The real server syncs per collection: the open one does when the
+        // The server syncs per collection: the open one does when the
         // workspace's line says more than local only.
-        let syncs = backend.team_sync() || self.accounts.sync != SyncLine::LocalOnly;
-        let (dot, text) = if syncs {
-            sync_line(&self.accounts.sync, &server, Utc::now())
-        } else {
-            // Say why, rather than a dead button.
-            ("text-tertiary", NOT_SYNCED.to_string())
-        };
+        let syncs = self.accounts.sync != SyncLine::LocalOnly;
+        let (dot, text) = sync_line(&self.accounts.sync, Utc::now());
         let can_sync = syncs
             && backend.account().is_some()
             && self.accounts.key.is_some()
@@ -2007,11 +1964,7 @@ mod tests {
             for card in ["Server", "Account", "Sync", "Sync now", "Sign in"] {
                 assert!(shows(cx, window, card), "{card}");
             }
-            assert!(shows(
-                cx,
-                window,
-                "Not synced · collections stay on this Mac"
-            ));
+            assert!(shows(cx, window, super::NOT_SYNCED));
         }
         // The Keychain value never reaches the table, nor its tail.
         assert!(!shows(cx, window, "tok_live_9f3a"));

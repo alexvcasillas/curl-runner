@@ -1420,8 +1420,7 @@ fn e2e_sync_12_status_before_and_after() {
     let (mut a, mut b, s) = two_synced(&env, &slug, &[("a.yaml", A1)]);
     c.eq(b.pending(), 0, "B pending: nothing");
     // The workspace, not the backend, knows a collection syncs (it asks
-    // `remote_collection` for its source); `sync_status`/`team_sync` are
-    // the mock's older mode and stay Off/false for the HTTP backend.
+    // `remote_collection` for its source).
     // Teammate's change: the cheap check is the collection list's current_version.
     let before = s.version();
     a.write("a.yaml", "a: changed\n");

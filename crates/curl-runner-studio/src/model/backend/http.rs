@@ -8,9 +8,8 @@
 
 use super::{
     Account, AuthCallback, Backend, BackendError, BoxFut, CollectionKey, ConnectionInfo,
-    DevControls, PendingSignIns, Person, ReceivedShare, Server, ShareLink, ShareSettings,
-    ShareUpdate, SharedCollection, SharedSnapshot, SharedVar, SyncDeletion, SyncFile, SyncReport,
-    SyncStatus, TeamRef,
+    DevControls, PendingSignIns, ReceivedShare, Server, ShareLink, SharedCollection,
+    SharedSnapshot, SharedVar, SyncDeletion, SyncFile, SyncReport, TeamRef,
 };
 use super::{
     BundleFile, CollectionSource, PublishRequest, PublishResponse, RemoteCollection, ShareChange,
@@ -302,10 +301,6 @@ fn ready<'a, T: Send + 'a>(r: Result<T, BackendError>) -> BoxFut<'a, T> {
     Box::pin(async move { r })
 }
 
-fn unavailable<'a, T: Send + 'a>() -> BoxFut<'a, T> {
-    Box::pin(async { Err(BackendError::Unavailable) })
-}
-
 impl Backend for HttpBackend {
     fn server(&self) -> Server {
         lock(&self.server).clone()
@@ -440,15 +435,6 @@ impl Backend for HttpBackend {
             .iter()
             .map(|(s, c)| (s.clone(), account_of(c)))
             .collect()
-    }
-    /// Until 3b: `sync` answers `Unavailable`.
-    /// Per collection instead: one syncs when its source on the server is
-    /// the studio (the workspace asks [`Backend::remote_collection`]).
-    fn team_sync(&self) -> bool {
-        false
-    }
-    fn sync_status(&self, _: &CollectionKey) -> SyncStatus {
-        SyncStatus::Off
     }
     fn publishes(&self) -> bool {
         true
@@ -615,18 +601,6 @@ impl Backend for HttpBackend {
             })?;
             Ok(sync_report(res, &texts))
         })
-    }
-    fn share_settings(&self, _: &CollectionKey) -> BoxFut<'_, ShareSettings> {
-        unavailable()
-    }
-    fn update_share(&self, _: &CollectionKey, _: ShareUpdate) -> BoxFut<'_, ShareSettings> {
-        unavailable()
-    }
-    fn invite(&self, _: &CollectionKey, _: &str) -> BoxFut<'_, Person> {
-        unavailable()
-    }
-    fn remove_person(&self, _: &CollectionKey, _: &str) -> BoxFut<'_, ()> {
-        unavailable()
     }
     /// The card (a restricted link without a session stops there, before
     /// any file is sent). It carries the inputs and top folders; only an
