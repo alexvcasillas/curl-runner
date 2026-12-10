@@ -80,6 +80,7 @@ struct Running {
 struct Job {
     seq: u64,
     id: Value,
+    client: String,
     name: String,
     args: Value,
 }
@@ -462,6 +463,10 @@ impl McpHost {
                 .is_some_and(|c| matches!(c.state, ConnState::Approved { .. }))
         })?;
         let (conn, id, name, args) = self.queue.remove(ix)?;
+        let client = match self.connections.get(&conn).map(|c| &c.state) {
+            Some(ConnState::Approved { client }) => client.name.clone(),
+            _ => String::new(),
+        };
         self.seq += 1;
         self.running = Some(Running {
             conn,
@@ -472,6 +477,7 @@ impl McpHost {
         Some(Job {
             seq: self.seq,
             id,
+            client,
             name,
             args,
         })
@@ -509,6 +515,7 @@ fn pump(cx: &mut App) {
         let Some(h) = host(cx) else { return };
         let Some(job) = h.next_job() else { return };
         let (ws, window) = (h.workspace.clone(), h.window);
+        log::info!("{}", log_line(&job.client, &job.name, &job.args));
         let line = match run(&job, ws, window, cx) {
             Ok(ToolOutcome::Done(result)) => protocol::tool_call_result(&job.id, &result),
             Ok(ToolOutcome::Wait(task)) => return wait(job, task, cx),
@@ -516,6 +523,21 @@ fn pump(cx: &mut App) {
         };
         cx.global_mut::<McpHost>().finish(job.seq, Some(line));
     }
+}
+
+/// `mcp: {client} {tool} {target}`: what a call touched, never what it
+/// carried. `target` is the `path` argument, else `name`, else empty;
+/// `text`, `value`, bodies and every other argument stay out.
+fn log_line(client: &str, tool: &str, args: &Value) -> String {
+    let target = ["path", "name"]
+        .iter()
+        .find_map(|k| args.get(*k).and_then(Value::as_str))
+        .unwrap_or("");
+    let mut line = format!("mcp: {client} {tool} {target}");
+    // One call, one line: no client or argument breaks it.
+    line.retain(|c| !c.is_control());
+    line.truncate(line.trim_end().len());
+    line
 }
 
 /// Runs `job`'s tool; `Err` holds the error answer.
@@ -635,6 +657,7 @@ impl McpHost {
 #[cfg(test)]
 mod tests {
     use super::approval::testing::Log;
+    use super::log_line;
     use super::tools::testing::Finished;
     use super::{ConnState, Decision, McpHost};
     use crate::mcp::protocol::ClientInfo;
@@ -1039,6 +1062,73 @@ mod tests {
         assert_eq!(ids(&sent), [(1, json!(1)), (2, json!(1)), (1, json!(2))]);
         assert_eq!(payload(&sent[0].1), json!({"waited": 1000}));
         assert_eq!(payload(&sent[2].1), json!({"n": 3}));
+    }
+
+    #[test]
+    fn log_line_names_client_tool_and_target() {
+        let line = |a| log_line("Claude Code", "write_file", &a);
+        assert_eq!(
+            line(json!({"path": "a/b.yaml", "name": "x"})),
+            "mcp: Claude Code write_file a/b.yaml"
+        );
+        assert_eq!(
+            line(json!({"name": "TOKEN"})),
+            "mcp: Claude Code write_file TOKEN"
+        );
+        assert_eq!(line(json!({})), "mcp: Claude Code write_file");
+        assert_eq!(line(json!({"path": 3})), "mcp: Claude Code write_file");
+        assert_eq!(
+            line(json!({"path": "a\nb\r.yaml"})),
+            "mcp: Claude Code write_file ab.yaml"
+        );
+    }
+
+    #[test]
+    fn log_line_never_contains_values() {
+        let secret = "s3cr3t-value";
+        let args = json!({"path": "a.yaml", "text": secret, "name": "K", "value": secret,
+            "body": secret, "url": "https://x.test/?token=s3cr3t-value"});
+        let line = log_line("c", "write_file", &args);
+        assert!(!line.contains(secret) && !line.contains("token"), "{line}");
+        assert_eq!(line, "mcp: c write_file a.yaml");
+    }
+
+    /// Records `mcp: ` log lines, to see what the host really logs.
+    struct Capture;
+    static LINES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    impl log::Log for Capture {
+        fn enabled(&self, _: &log::Metadata) -> bool {
+            true
+        }
+        fn log(&self, r: &log::Record) {
+            let line = r.args().to_string();
+            if line.starts_with("mcp: ") {
+                LINES.lock().unwrap().push(line);
+            }
+        }
+        fn flush(&self) {}
+    }
+
+    #[gpui_kit::test]
+    fn the_host_logs_each_call_without_values(cx: &mut TestAppContext) {
+        let _ = log::set_logger(&Capture);
+        log::set_max_level(log::LevelFilter::Info);
+        let _f = open(cx, remembered());
+        initialize(cx, 1, CLIENT);
+        call(
+            cx,
+            1,
+            1,
+            "__echo",
+            json!({"path": "r.yaml", "text": "TEXTVALUE", "value": "SETVALUE"}),
+        );
+        answers(cx);
+        let lines = LINES.lock().unwrap().clone();
+        assert!(
+            lines.contains(&format!("mcp: {CLIENT} __echo r.yaml")),
+            "{lines:?}"
+        );
+        assert!(lines.iter().all(|l| !l.contains("VALUE")), "{lines:?}");
     }
 
     #[gpui_kit::test]

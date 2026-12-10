@@ -182,3 +182,123 @@ pub mod testing {
         ]
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Tools in every build (the test-only `__echo` and `__wait` aside).
+    const LOCAL: &[&str] = &[
+        "app_settings",
+        "collection_settings",
+        "delete",
+        "duplicate",
+        "history",
+        "history_entry",
+        "import",
+        "list_environments",
+        "list_files",
+        "new_collection",
+        "new_folder",
+        "new_request",
+        "open_collection",
+        "problems",
+        "read_file",
+        "rename",
+        "run",
+        "set_environment",
+        "set_variable",
+        "studio_status",
+        "ui_click",
+        "ui_hover",
+        "ui_press",
+        "ui_scroll",
+        "ui_snapshot",
+        "ui_type",
+        "ui_wait_for",
+        "update_app_settings",
+        "update_collection_settings",
+        "write_file",
+    ];
+
+    /// Cloud, sharing and account tools: the `server` feature only.
+    #[cfg(feature = "server")]
+    const SERVER: &[&str] = &[
+        "open_from_cloud",
+        "open_shared_link",
+        "publish",
+        "received_updates",
+        "resolve_conflict",
+        "share_status",
+        "sign_in",
+        "sign_out",
+        "sync_now",
+        "sync_state",
+        "take_update",
+        "update_share",
+    ];
+    #[cfg(not(feature = "server"))]
+    const SERVER: &[&str] = &[];
+
+    /// Tools that wait on a long operation and say so in their schema.
+    /// (`studio_status`, `history`, `history_entry` and `list_environments`
+    /// also wait, on quick reads, and take the host's default timeout.)
+    const TIMED: &[&str] = &[
+        "import",
+        "open_from_cloud",
+        "open_shared_link",
+        "problems",
+        "publish",
+        "resolve_conflict",
+        "run",
+        "share_status",
+        "sign_in",
+        "sign_out",
+        "sync_now",
+        "take_update",
+        "ui_wait_for",
+        "update_share",
+    ];
+
+    fn real() -> impl Iterator<Item = &'static ToolSpec> {
+        tools()
+            .iter()
+            .map(|(s, _)| s)
+            .filter(|s| !s.name.starts_with("__"))
+    }
+
+    #[test]
+    fn tools_list_has_every_tool() {
+        let mut want: Vec<&str> = LOCAL.iter().chain(SERVER).copied().collect();
+        want.sort_unstable();
+        let mut got: Vec<&str> = real().map(|s| s.name).collect();
+        got.sort_unstable();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn every_tool_has_an_object_schema() {
+        for spec in real() {
+            let schema = &spec.input_schema;
+            assert_eq!(schema["type"], "object", "{}", spec.name);
+            assert!(schema["properties"].is_object(), "{}", spec.name);
+        }
+        for name in TIMED.iter().filter(|n| real().any(|s| s.name == **n)) {
+            let spec = real().find(|s| s.name == *name).unwrap();
+            assert!(
+                spec.input_schema["properties"]["timeout_secs"].is_object(),
+                "{name} waits but has no timeout_secs"
+            );
+        }
+        assert_eq!(
+            TIMED
+                .iter()
+                .filter(|n| real().any(|s| s.name == **n))
+                .count(),
+            real()
+                .filter(|s| s.input_schema["properties"]["timeout_secs"].is_object())
+                .count(),
+            "a tool declares timeout_secs but isn't in TIMED"
+        );
+    }
+}
