@@ -1,6 +1,6 @@
 use super::super::testkit::*;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, TestAppContext};
+use gpui_kit::{AppContext as _, Focusable as _, TestAppContext};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -440,6 +440,26 @@ fn import_curl_creates_requests(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn delete_refuses_unsaved_edits_under_the_path(cx: &mut TestAppContext) {
+    let f = open_with(cx, &[("users/get.yaml", REQUEST)]);
+    cx.update_window(f.window, |_, window, cx| {
+        f.ws.update(cx, |ws, cx| {
+            ws.open_file(Path::new("users/get.yaml"), window, cx);
+            ws.state.open[0].set_buffer(GET_USER.into());
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let unsaved = "users/get.yaml has unsaved changes in the editor: save or discard them first.";
+    for path in ["users", "users/get.yaml"] {
+        let e = err(call(cx, &f, "delete", json!({ "path": path })));
+        assert_eq!(e, unsaved);
+    }
+    assert_eq!(disk(&f, "users/get.yaml").as_deref(), Some(REQUEST));
+    assert_eq!(tabs(cx, &f), [("users/get.yaml".to_string(), true)]);
+}
+
+#[gpui_kit::test]
 fn rename_and_delete_act_on_a_symlink_not_its_target(cx: &mut TestAppContext) {
     let f = open(cx);
     let root = f.dir.path();
@@ -540,6 +560,78 @@ fn tools_leave_an_open_dialog_its_focus(cx: &mut TestAppContext) {
     assert_eq!(focused(cx), before, "the dialog keeps its focus");
     // The files did open.
     assert_eq!(tabs(cx, &f).len(), 4, "{:?}", tabs(cx, &f));
+}
+
+#[gpui_kit::test]
+fn tools_leave_another_field_its_focus(cx: &mut TestAppContext) {
+    let f = open(cx);
+    let filter = cx
+        .update_window(f.window, |_, window, cx| {
+            let handle = f.ws.read(cx).filter.read(cx).focus_handle(cx);
+            handle.focus(window, cx);
+            handle
+        })
+        .unwrap();
+    let focused = |cx: &mut TestAppContext| {
+        cx.update_window(f.window, |_, window, cx| window.focused(cx))
+            .unwrap()
+    };
+    let editor_focused = |cx: &mut TestAppContext| {
+        cx.update_window(f.window, |_, window, cx| {
+            let ws = f.ws.read(cx);
+            let ix = ws.state.active.unwrap();
+            ws.tabs[ix]
+                .editor
+                .read(cx)
+                .focus_handle(cx)
+                .contains_focused(window, cx)
+        })
+        .unwrap()
+    };
+    assert_eq!(focused(cx), Some(filter.clone()));
+    ok(call(
+        cx,
+        &f,
+        "write_file",
+        json!({"path": "b.yaml", "text": GET_USER}),
+    ));
+    assert_eq!(focused(cx), Some(filter.clone()), "write_file");
+    ok(call(
+        cx,
+        &f,
+        "duplicate",
+        json!({"path": "a.yaml", "new_path": "c.yaml"}),
+    ));
+    assert_eq!(focused(cx), Some(filter), "duplicate");
+
+    // Focus already in an editor, or on nothing: the file's editor takes it.
+    cx.update_window(f.window, |_, window, cx| {
+        f.ws.update(cx, |ws, cx| ws.focus_active_editor(window, cx))
+    })
+    .unwrap();
+    ok(call(
+        cx,
+        &f,
+        "write_file",
+        json!({"path": "a.yaml", "text": GET_USER}),
+    ));
+    assert_eq!(
+        f.ws.read_with(cx, |ws, _| ws
+            .state
+            .active
+            .map(|ix| ws.state.open[ix].rel_path.clone())),
+        Some(Path::new("a.yaml").into())
+    );
+    assert!(editor_focused(cx), "from an editor");
+    cx.update_window(f.window, |_, window, cx| window.blur(cx))
+        .unwrap();
+    ok(call(
+        cx,
+        &f,
+        "new_request",
+        json!({"name": "D", "url": "https://x.test"}),
+    ));
+    assert!(editor_focused(cx), "from nothing");
 }
 
 #[gpui_kit::test]

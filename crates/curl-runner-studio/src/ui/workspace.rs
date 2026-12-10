@@ -940,15 +940,34 @@ impl Workspace {
     }
 
     /// [`open_file`](Self::open_file) for the MCP tools: the editor takes
-    /// focus only when no dialog is up, so a call never pulls it from one.
+    /// focus only as [`tool_may_focus_editor`](Self::tool_may_focus_editor)
+    /// allows, so a call never pulls it from a dialog or another field.
     pub(in crate::ui) fn open_file_from_tool(
         &mut self,
         rel: &Path,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let focus = !window.has_active_dialog(cx);
+        let focus = self.tool_may_focus_editor(window, cx);
         self.open_file_focusing(rel, focus, window, cx);
+    }
+
+    /// Whether an MCP tool may move the focus to an editor: no dialog is up
+    /// and the focus is on nothing (or the bare window) or in an editor.
+    pub(in crate::ui) fn tool_may_focus_editor(&self, window: &mut Window, cx: &mut App) -> bool {
+        if window.has_active_dialog(cx) {
+            return false;
+        }
+        match window.focused(cx) {
+            None => true,
+            Some(f) if f == self.focus => true,
+            Some(_) => self.tabs.iter().any(|t| {
+                t.editor
+                    .read(cx)
+                    .focus_handle(cx)
+                    .contains_focused(window, cx)
+            }),
+        }
     }
 
     fn open_file_focusing(

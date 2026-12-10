@@ -21,7 +21,6 @@ use crate::ui::import_dialog::{ToolSource, read_postman};
 use crate::ui::new_dialog::{METHODS, NO_NAME, blank_request};
 use crate::ui::workspace::{Workspace, set_editor_text};
 use curl_runner_core::lint::Severity;
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::{AppContext as _, Context, Window};
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -262,6 +261,11 @@ fn write_file(
     if created {
         ws.create_request_file(&rel, "")?;
     }
+    // Setting an editor's text focuses it: focus a tool mustn't take
+    // (a dialog's, another field's) goes back after.
+    let keep = (!ws.tool_may_focus_editor(window, cx))
+        .then(|| window.focused(cx))
+        .flatten();
     ws.open_file_from_tool(&rel, window, cx);
     let saved = ws
         .state
@@ -269,14 +273,8 @@ fn write_file(
         .ok_or_else(|| format!("Couldn't open {path}."))
         .and_then(|ix| {
             ws.state.open[ix].set_text(text);
-            // Setting an editor's text focuses it: a dialog that is up
-            // keeps its focus.
-            let dialog_focus = window
-                .has_active_dialog(cx)
-                .then(|| window.focused(cx))
-                .flatten();
             set_editor_text(&ws.tabs[ix].editor, &ws.state.open[ix].text, window, cx);
-            if let Some(focus) = dialog_focus {
+            if let Some(focus) = keep {
                 focus.focus(window, cx);
             }
             ws.text_replaced(ix, cx);
@@ -378,6 +376,19 @@ fn delete(
     cx: &mut Context<Workspace>,
 ) -> Result<Value, String> {
     let rel = entry_arg(ws, args, "path")?;
+    // The sidebar's prompt would show the user what goes; here nothing does.
+    if let Some(doc) = ws
+        .state
+        .tabs_under(&rel)
+        .into_iter()
+        .map(|ix| &ws.state.open[ix])
+        .find(|doc| doc.is_dirty())
+    {
+        return Err(format!(
+            "{} has unsaved changes in the editor: save or discard them first.",
+            shown(&doc.rel_path)
+        ));
+    }
     ws.try_delete(&rel, window, cx)?;
     Ok(json!({ "deleted": shown(&rel) }))
 }
