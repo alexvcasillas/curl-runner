@@ -38,6 +38,7 @@ pub fn tools() -> Vec<(ToolSpec, ToolFn)> {
     let id = json!({"description": "The element's id: a string, a number, or [name, number]"});
     let scope = json!({"type": "array",
         "description": "Ids of ancestors, outermost first, to tell apart elements sharing an id"});
+    let timeout_secs = json!({"type": "number", "description": "Default 60, at most 600"});
     let spec = |name, description, schema: Value| ToolSpec {
         name,
         description,
@@ -48,16 +49,20 @@ pub fn tools() -> Vec<(ToolSpec, ToolFn)> {
             spec(
                 "ui_snapshot",
                 "Every element of a window as drawn now: id path, role, label, value, state, bounds.",
-                json!({"type": "object", "properties": {"window": window, "scope": scope}}),
+                json!({"type": "object", "properties": {
+                    "window": window, "scope": scope, "timeout_secs": timeout_secs}}),
             ),
             |args, _, window, cx| on_window(args, window, cx, snapshot),
         ),
         (
             spec(
                 "ui_screenshot",
-                "A window as drawn now, as a PNG at the display's pixel density; a dialog's \
-                 name gives just that dialog.",
-                json!({"type": "object", "properties": {"window": window}}),
+                "A window as drawn now, as a PNG; a dialog's name gives just that dialog.",
+                json!({"type": "object", "properties": {
+                    "window": window,
+                    "scale": {"enum": [1, 2],
+                        "description": "Pixels per point: 1 (default) or 2 (a Retina display's own)"},
+                    "timeout_secs": timeout_secs}}),
             ),
             |args, _, window, cx| {
                 let args = args.clone();
@@ -67,10 +72,18 @@ pub fn tools() -> Vec<(ToolSpec, ToolFn)> {
                         window.refresh();
                         shot
                     });
-                    match shot {
-                        Ok(Ok(png)) => ToolResult::Png(png),
-                        Ok(Err(e)) => ToolResult::Error(e),
-                        Err(_) => ToolResult::Error(CLOSED.into()),
+                    let shot = match shot {
+                        Ok(Ok(shot)) => shot,
+                        Ok(Err(e)) => return ToolResult::Error(e),
+                        Err(_) => return ToolResult::Error(CLOSED.into()),
+                    };
+                    match cx
+                        .background_executor()
+                        .spawn(async move { shot.png() })
+                        .await
+                    {
+                        Ok(png) => ToolResult::Png(png),
+                        Err(e) => ToolResult::Error(e),
                     }
                 }))
             },
@@ -84,7 +97,8 @@ pub fn tools() -> Vec<(ToolSpec, ToolFn)> {
                     "id": id, "scope": scope, "window": window,
                     "button": {"enum": ["left", "right"]},
                     "count": {"enum": [1, 2]},
-                    "modifiers": {"type": "array", "items": {"enum": ["cmd", "shift", "alt", "ctrl", "fn"]}}}}),
+                    "modifiers": {"type": "array", "items": {"enum": ["cmd", "shift", "alt", "ctrl", "fn"]}},
+                    "timeout_secs": timeout_secs}}),
             ),
             |args, _, window, cx| {
                 let args = args.clone();
@@ -98,7 +112,8 @@ pub fn tools() -> Vec<(ToolSpec, ToolFn)> {
                 "ui_hover",
                 "Moves the pointer over an element.",
                 json!({"type": "object", "required": ["id"],
-                    "properties": {"id": id, "scope": scope, "window": window}}),
+                    "properties": {"id": id, "scope": scope, "window": window,
+                        "timeout_secs": timeout_secs}}),
             ),
             |args, _, window, cx| on_window(args, window, cx, hover),
         ),
@@ -109,7 +124,8 @@ pub fn tools() -> Vec<(ToolSpec, ToolFn)> {
                  content down, towards the top).",
                 json!({"type": "object", "required": ["id", "dx", "dy"], "properties": {
                     "id": id, "scope": scope, "window": window,
-                    "dx": {"type": "number"}, "dy": {"type": "number"}}}),
+                    "dx": {"type": "number"}, "dy": {"type": "number"},
+                    "timeout_secs": timeout_secs}}),
             ),
             |args, _, window, cx| on_window(args, window, cx, scroll),
         ),
@@ -118,7 +134,8 @@ pub fn tools() -> Vec<(ToolSpec, ToolFn)> {
                 "ui_type",
                 "Types text into the focused element, one character at a time.",
                 json!({"type": "object", "required": ["text"],
-                    "properties": {"text": {"type": "string"}, "window": window}}),
+                    "properties": {"text": {"type": "string"}, "window": window,
+                        "timeout_secs": timeout_secs}}),
             ),
             |args, _, window, cx| on_window(args, window, cx, type_text),
         ),
@@ -128,7 +145,8 @@ pub fn tools() -> Vec<(ToolSpec, ToolFn)> {
                 "Presses keys in GPUI's notation, space-separated: \"cmd-s\", \"enter\", \
                  \"cmd-shift-n escape\".",
                 json!({"type": "object", "required": ["keys"],
-                    "properties": {"keys": {"type": "string"}, "window": window}}),
+                    "properties": {"keys": {"type": "string"}, "window": window,
+                        "timeout_secs": timeout_secs}}),
             ),
             |args, _, window, cx| on_window(args, window, cx, press),
         ),
@@ -139,8 +157,7 @@ pub fn tools() -> Vec<(ToolSpec, ToolFn)> {
                  gone, until none is.",
                 json!({"type": "object", "properties": {
                     "id": id, "label": {"type": "string"}, "gone": {"type": "boolean"},
-                    "window": window,
-                    "timeout_secs": {"type": "number", "description": "Default 60, at most 600"}}}),
+                    "window": window, "timeout_secs": timeout_secs}}),
             ),
             wait_for,
         ),

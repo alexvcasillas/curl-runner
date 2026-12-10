@@ -13,10 +13,28 @@ use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{ExtendedColorType, ImageEncoder as _, RgbaImage};
 use serde_json::Value;
 
-/// The window (or the dialog `window` names) as drawn now: a base64 PNG
-/// at the display's pixel density.
-pub fn shoot(args: &Value, window: &mut Window, cx: &mut App) -> Result<String, String> {
+/// A frame read back from the window, still to be cut, sized and encoded
+/// (off the UI thread: [`Shot::png`]).
+pub struct Shot {
+    image: RgbaImage,
+    /// The dialog to cut out, in window points.
+    area: Option<Bounds<Pixels>>,
+    /// The frame's pixels per point.
+    drawn_at: f32,
+    /// The pixels per point asked for.
+    scale: u32,
+}
+
+/// Reads the window (or the dialog `window` names) as drawn now. UI thread.
+pub fn shoot(args: &Value, window: &mut Window, cx: &mut App) -> Result<Shot, String> {
     let query = Query::parse(args, false)?;
+    let scale = match args.get("scale") {
+        None | Some(Value::Null) => 1,
+        Some(v) => match v.as_u64() {
+            Some(s @ (1 | 2)) => s as u32,
+            _ => return Err("scale must be 1 or 2".into()),
+        },
+    };
     render_frame(window, cx);
     let snaps = snapshots(window);
     query.check_window(&snaps)?;
@@ -26,22 +44,44 @@ pub fn shoot(args: &Value, window: &mut Window, cx: &mut App) -> Result<String, 
     let image = window
         .render_to_image()
         .map_err(|e| format!("Couldn't capture the window: {e}"))?;
-    let image = match query.area(&snaps) {
-        Some(area) => crop(&image, area, window.scale_factor()),
-        None => image,
-    };
-    encode(&image)
+    Ok(Shot {
+        image,
+        area: query.area(&snaps),
+        drawn_at: window.scale_factor(),
+        scale,
+    })
+}
+
+impl Shot {
+    /// Cut, sized to `scale` pixels per point, PNG, base64. Any thread.
+    pub fn png(self) -> Result<String, String> {
+        let image = match self.area {
+            Some(area) => crop(&self.image, area, self.drawn_at)?,
+            None => self.image,
+        };
+        let size = |v: u32| ((v as f32 / self.drawn_at * self.scale as f32).round() as u32).max(1);
+        let (w, h) = (size(image.width()), size(image.height()));
+        let image = if (w, h) == image.dimensions() {
+            image
+        } else {
+            image::imageops::thumbnail(&image, w, h)
+        };
+        encode(&image)
+    }
 }
 
 /// `area`, in window points, cut out of a frame drawn at `scale`.
-fn crop(image: &RgbaImage, area: Bounds<Pixels>, scale: f32) -> RgbaImage {
+fn crop(image: &RgbaImage, area: Bounds<Pixels>, scale: f32) -> Result<RgbaImage, String> {
     let edge = |v: Pixels, max: u32| ((f32::from(v) * scale).round().max(0.) as u32).min(max);
     let (w, h) = image.dimensions();
     let x = edge(area.origin.x, w);
     let y = edge(area.origin.y, h);
     let right = edge(area.origin.x + area.size.width, w);
     let bottom = edge(area.origin.y + area.size.height, h);
-    image::imageops::crop_imm(image, x, y, right - x, bottom - y).to_image()
+    if right <= x || bottom <= y {
+        return Err("The dialog is outside the window.".into());
+    }
+    Ok(image::imageops::crop_imm(image, x, y, right - x, bottom - y).to_image())
 }
 
 fn encode(image: &RgbaImage) -> Result<String, String> {
@@ -85,8 +125,39 @@ mod tests {
         (word(16), word(20))
     }
 
+    #[link(name = "Metal", kind = "framework")]
+    unsafe extern "C" {
+        fn MTLCreateSystemDefaultDevice() -> *mut std::ffi::c_void;
+    }
+
+    /// Whether this machine has a Metal device (some CI VMs don't); GPUI's
+    /// renderer aborts without one.
+    fn has_metal() -> bool {
+        // SAFETY: a plain C call; the returned device is leaked, once.
+        unsafe { !MTLCreateSystemDefaultDevice().is_null() }
+    }
+
+    #[test]
+    fn crop_outside_the_window_is_an_error() {
+        let image = image::RgbaImage::new(20, 10);
+        let inside = Bounds::new(gpui_kit::point(px(1.), px(1.)), size(px(4.), px(2.)));
+        assert_eq!(
+            super::crop(&image, inside, 2.).unwrap().dimensions(),
+            (8, 4)
+        );
+        let outside = Bounds::new(gpui_kit::point(px(30.), px(1.)), size(px(4.), px(2.)));
+        assert_eq!(
+            super::crop(&image, outside, 2.).unwrap_err(),
+            "The dialog is outside the window."
+        );
+    }
+
     #[test]
     fn screenshot_is_a_png_of_the_window_size() {
+        if !has_metal() {
+            eprintln!("skipped: no Metal device to draw the window with");
+            return;
+        }
         // A test platform whose windows draw through Metal, offscreen.
         let mut cx = HeadlessAppContext::with_platform(
             Arc::new(NoopTextSystem::new()),
@@ -153,7 +224,13 @@ mod tests {
                 .unwrap(),
             other => panic!("expected a PNG, got {other:?}"),
         };
-        let png = shoot(&mut cx, json!({}));
+        // Points by default; the display's pixels with scale 2.
+        assert_eq!(png_size(&shoot(&mut cx, json!({}))), (800, 500));
+        assert_eq!(
+            call(&mut cx, json!({"scale": 3})),
+            ToolResult::Error("scale must be 1 or 2".into())
+        );
+        let png = shoot(&mut cx, json!({"scale": 2}));
         assert_eq!(png_size(&png), (want_w, want_h));
         let decoded = image::load_from_memory(&png).unwrap().to_rgba8();
         let first = decoded.get_pixel(0, 0);
@@ -178,7 +255,9 @@ mod tests {
         .unwrap();
         cx.run_until_parked();
         let dialog = png_size(&shoot(&mut cx, json!({"window": "dialog-0"})));
-        assert_eq!(dialog, (896, 156), "the 448x78 panel at 2x");
+        assert_eq!(dialog, (448, 78), "the dialog's panel");
+        let dialog = png_size(&shoot(&mut cx, json!({"window": "dialog-0", "scale": 2})));
+        assert_eq!(dialog, (896, 156), "the panel at 2x");
 
         // A frame that draws any of the approval prompt is never captured.
         cx.update_window(window, |_, window, cx| {

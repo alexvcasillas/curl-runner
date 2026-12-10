@@ -259,6 +259,13 @@ mod tests {
         "sign_out",
         "sync_now",
         "take_update",
+        "ui_click",
+        "ui_hover",
+        "ui_press",
+        "ui_screenshot",
+        "ui_scroll",
+        "ui_snapshot",
+        "ui_type",
         "ui_wait_for",
         "update_share",
     ];
