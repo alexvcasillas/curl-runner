@@ -1,24 +1,23 @@
-//! Asking the user whether a client may control the studio: one dialog at a
-//! time, the rest queue behind it. The answer goes to
-//! [`super::McpHost::resolve_approval`], which tells this layer to settle.
+//! Asking the user whether a client may control the studio: a small window
+//! of its own, one at a time, the rest queue behind it. It is a window, not
+//! a dialog, so it is closed by its handle and never touches another flow's
+//! dialogs. The answer goes to [`super::McpHost::resolve_approval`], which
+//! tells this layer to settle.
 
 use super::{Decision, McpHost, host};
 use crate::mcp::protocol::ClientInfo;
 use crate::mcp::socket::Peer;
 use crate::ui::color;
-use futures::channel::oneshot;
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use std::cell::Cell;
 use std::collections::VecDeque;
-use std::rc::Rc;
 use std::time::Duration;
 
 /// An unanswered prompt denies after this long.
 const TIMEOUT: Duration = Duration::from_secs(120);
+const WIDTH: f32 = 480.;
+const HEIGHT: f32 = 190.;
 
 /// A connection waiting on an answer.
 #[derive(Clone)]
@@ -30,40 +29,11 @@ struct Pending {
     body: String,
 }
 
-/// The shown prompt's dialog. The dialog stack closes only its newest
-/// dialog, so closing ours means checking it is that one.
-#[derive(Clone)]
-struct Slot {
-    /// Tracks focus inside our dialog, to tell whether it is on top.
-    focus: FocusHandle,
-    /// A close was issued: never issue a second, it would hit another dialog.
-    closed: Rc<Cell<bool>>,
-}
-
-impl Slot {
-    /// The window's focus sits on our dialog (or above it), not on a dialog
-    /// opened over it.
-    fn on_top(&self, window: &Window, cx: &App) -> bool {
-        window
-            .focused(cx)
-            .is_some_and(|f| f.contains(&self.focus, window))
-    }
-
-    /// Closes our dialog if it is the newest, once; otherwise leaves it for
-    /// its inert builder to close when it becomes the newest.
-    fn close_if_top(&self, window: &mut Window, cx: &mut App) {
-        if !self.closed.get() && self.on_top(window, cx) {
-            self.closed.set(true);
-            window.close_dialog(cx);
-        }
-    }
-}
-
 struct Showing {
-    /// Tells this prompt's dialog from an older one still on screen.
-    serial: u64,
     pending: Pending,
-    slot: Slot,
+    /// `None` until the window is open (it opens once the current effect
+    /// ends).
+    window: Option<AnyWindowHandle>,
     /// Dropped with the prompt, which stops the clock.
     _timer: Task<()>,
 }
@@ -72,21 +42,9 @@ struct Showing {
 struct Approvals {
     queue: VecDeque<Pending>,
     showing: Option<Showing>,
-    serial: u64,
 }
 
 impl Global for Approvals {}
-
-/// Sends when dropped: the dialog's builder is gone, however it went.
-struct Gone(Option<oneshot::Sender<()>>);
-
-impl Drop for Gone {
-    fn drop(&mut self) {
-        if let Some(tx) = self.0.take() {
-            let _ = tx.send(());
-        }
-    }
-}
 
 /// `conn` sent `initialize` as `client` and isn't always allowed: ask, now
 /// or when the prompts ahead of it are answered.
@@ -123,7 +81,7 @@ pub fn settled(token: u64, conn: u64, cx: &mut App) {
         .showing
         .take_if(|s| s.pending.token == token && s.pending.conn == conn)
     {
-        retire(s.slot.clone(), cx);
+        close(s.window, cx);
         show_next(cx);
     }
 }
@@ -137,20 +95,22 @@ pub fn dismiss(cx: &mut App) {
     let a = cx.default_global::<Approvals>();
     a.queue.clear();
     if let Some(s) = a.showing.take() {
-        retire(s.slot, cx);
+        close(s.window, cx);
     }
 }
 
-/// Takes the prompt's dialog down once the current effect ends (this can
-/// run inside a window or workspace update), without closing a dialog that
-/// isn't ours.
-fn retire(slot: Slot, cx: &mut App) {
-    let Some(window) = host(cx).map(|h| h.window) else {
-        return;
-    };
-    cx.defer(move |cx| {
-        let _ = window.update(cx, |_, window, cx| slot.close_if_top(window, cx));
-    });
+/// Closes the prompt's own window once the current effect ends (this can
+/// run inside a window or workspace update).
+fn close(window: Option<AnyWindowHandle>, cx: &mut App) {
+    let Some(window) = window else { return };
+    // Not a `defer`: when the close button asked, the window must outlive
+    // the rest of that call.
+    cx.spawn(async move |cx| {
+        cx.update(|cx| {
+            let _ = window.update(cx, |_, window, _| window.remove_window());
+        });
+    })
+    .detach();
 }
 
 /// Shows the first queued prompt, with its clock running.
@@ -163,136 +123,134 @@ fn show_next(cx: &mut App) {
         cx.background_executor().timer(TIMEOUT).await;
         cx.update(|cx| McpHost::resolve_approval(token, conn, Decision::Deny, cx));
     });
-    let a = cx.default_global::<Approvals>();
-    a.serial += 1;
-    let serial = a.serial;
-    let slot = Slot {
-        focus: cx.focus_handle(),
-        closed: Rc::new(Cell::new(false)),
-    };
     cx.default_global::<Approvals>().showing = Some(Showing {
-        serial,
         pending: p,
-        slot,
+        window: None,
         _timer: timer,
     });
-    open(serial, cx);
+    cx.defer(move |cx| open(token, conn, cx));
 }
 
-/// Opens the dialog of the prompt `serial` once the current effect ends. If
-/// another flow closes it while it is still the question, it opens again.
-fn open(serial: u64, cx: &mut App) {
-    let Some(window) = host(cx).map(|h| h.window) else {
+/// Opens the window of the prompt for `conn`, unless it settled meanwhile.
+fn open(token: u64, conn: u64, cx: &mut App) {
+    let Some(p) = cx
+        .default_global::<Approvals>()
+        .showing
+        .as_ref()
+        .filter(|s| s.pending.token == token && s.pending.conn == conn)
+        .map(|s| s.pending.clone())
+    else {
         return;
     };
-    cx.defer(move |cx| {
-        let Some((p, slot)) = cx
-            .default_global::<Approvals>()
-            .showing
-            .as_ref()
-            .filter(|s| s.serial == serial)
-            .map(|s| (s.pending.clone(), s.slot.clone()))
-        else {
-            return;
-        };
-        let (token, conn) = (p.token, p.conn);
-        let (tx, gone) = oneshot::channel();
-        let guard = Rc::new(Gone(Some(tx)));
-        let opened = window.update(cx, |_, window, cx| {
-            build(serial, p, slot, guard, window, cx)
-        });
-        if opened.is_err() {
-            return McpHost::resolve_approval(token, conn, Decision::Deny, cx);
-        }
-        cx.spawn(async move |cx| {
-            let _ = gone.await;
-            cx.update(|cx| {
-                let current = cx
-                    .default_global::<Approvals>()
-                    .showing
-                    .as_ref()
-                    .is_some_and(|s| s.serial == serial && !s.slot.closed.get());
-                if current {
-                    open(serial, cx);
-                }
-            });
+    // On the workspace's display.
+    let display = host(cx)
+        .map(|h| h.window)
+        .and_then(|w| {
+            w.update(cx, |_, window, cx| window.display(cx))
+                .ok()
+                .flatten()
         })
-        .detach();
+        .map(|d| d.id());
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            display,
+            size(px(WIDTH), px(HEIGHT)),
+            cx,
+        ))),
+        titlebar: Some(TitlebarOptions {
+            title: Some(p.title.clone().into()),
+            ..Default::default()
+        }),
+        is_resizable: false,
+        is_minimizable: false,
+        focus: true,
+        ..Default::default()
+    };
+    let opened = gpui_kit::open_window(options, cx, |window, cx| {
+        // The title bar's close button answers Deny.
+        window.on_window_should_close(cx, move |_, cx| {
+            McpHost::resolve_approval(token, conn, Decision::Deny, cx);
+            true
+        });
+        cx.new(|_| Prompt { p })
     });
+    match opened {
+        Ok((window, _)) => {
+            if let Some(s) = cx.default_global::<Approvals>().showing.as_mut() {
+                s.window = Some(window);
+            }
+            let _ = window.update(cx, |_, window, _| window.activate_window());
+        }
+        Err(e) => {
+            log::warn!("couldn't show the MCP approval prompt: {e}");
+            McpHost::resolve_approval(token, conn, Decision::Deny, cx);
+        }
+    }
 }
 
-fn build(serial: u64, p: Pending, slot: Slot, guard: Rc<Gone>, window: &mut Window, cx: &mut App) {
-    let (token, conn) = (p.token, p.conn);
-    let answer = move |decision| {
-        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-            McpHost::resolve_approval(token, conn, decision, cx)
-        }
-    };
-    window.open_dialog(cx, move |dialog, window, cx| {
-        let _alive = &guard;
-        let current = cx
-            .try_global::<Approvals>()
-            .and_then(|a| a.showing.as_ref())
-            .is_some_and(|s| s.serial == serial);
-        if !current {
-            // Settled while another dialog sat on top: nothing to see or
-            // press, gone as soon as it is the newest.
-            if slot.on_top(window, cx) {
-                let slot = slot.clone();
-                window.defer(cx, move |window, cx| slot.close_if_top(window, cx));
+/// The prompt window's content.
+struct Prompt {
+    p: Pending,
+}
+
+impl Render for Prompt {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let (token, conn) = (self.p.token, self.p.conn);
+        let answer = move |decision| {
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                McpHost::resolve_approval(token, conn, decision, cx)
             }
-            return dialog
-                .overlay(false)
-                .keyboard(false)
-                .overlay_closable(false)
-                .close_button(false)
-                .w(px(0.))
-                .invisible();
-        }
-        // No Esc, backdrop or close button: only an answer (or the clock)
-        // ends the question.
-        dialog
-            .w(px(480.))
-            .keyboard(false)
-            .overlay_closable(false)
-            .close_button(false)
-            .title(p.title.clone())
+        };
+        // Only an answer (or the clock, or the close button) ends the
+        // question: nothing binds Esc.
+        div()
+            .id("mcp-approval")
+            .test_support()
+            .aria_label(format!("{} {}", self.p.title, self.p.body))
+            .size_full()
+            .flex()
+            .flex_col()
+            .justify_between()
+            .p(px(20.))
+            .bg(color("bg-100"))
+            .text_color(color("text-primary"))
             .child(
                 div()
-                    .id("mcp-approval")
-                    .track_focus(&slot.focus)
-                    .test_support()
-                    .aria_label(format!("{} {}", p.title, p.body))
                     .flex()
                     .flex_col()
-                    .gap(px(16.))
+                    .gap(px(8.))
+                    .child(div().text_size(px(15.)).child(self.p.title.clone()))
                     .child(
                         div()
+                            .text_size(px(13.))
                             .text_color(color("text-secondary"))
-                            .child(p.body.clone()),
-                    )
-                    .child(
-                        DialogFooter::new()
-                            .child(
-                                Button::new("mcp-deny")
-                                    .ghost()
-                                    .label("Deny")
-                                    .on_click(answer(Decision::Deny)),
-                            )
-                            .child(
-                                Button::new("mcp-allow-once")
-                                    .label("Allow once")
-                                    .on_click(answer(Decision::AllowOnce)),
-                            )
-                            .child(
-                                Button::new("mcp-allow-always")
-                                    .primary()
-                                    .label("Always allow")
-                                    .on_click(answer(Decision::AlwaysAllow)),
-                            ),
+                            .child(self.p.body.clone()),
                     ),
             )
-    });
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(
+                        Button::new("mcp-deny")
+                            .ghost()
+                            .label("Deny")
+                            .on_click(answer(Decision::Deny)),
+                    )
+                    .child(
+                        Button::new("mcp-allow-once")
+                            .label("Allow once")
+                            .on_click(answer(Decision::AllowOnce)),
+                    )
+                    .child(
+                        Button::new("mcp-allow-always")
+                            .primary()
+                            .label("Always allow")
+                            .on_click(answer(Decision::AlwaysAllow)),
+                    ),
+            )
+    }
 }
 
 #[cfg(test)]

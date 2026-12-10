@@ -1119,8 +1119,19 @@ mod tests {
         assert_eq!(finished(cx), 1, "the operation went on");
     }
 
-    fn click(cx: &mut TestAppContext, f: &Fixture, id: &'static str) {
-        cx.update_window(f.window, |_, window, cx| {
+    /// The prompt's window: any window but the workspace's.
+    fn prompt_window(cx: &mut TestAppContext, f: &Fixture) -> Option<AnyWindowHandle> {
+        cx.update(|cx| cx.windows())
+            .into_iter()
+            .find(|w| *w != f.window)
+    }
+
+    fn windows(cx: &mut TestAppContext) -> usize {
+        cx.update(|cx| cx.windows().len())
+    }
+
+    fn click_in(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) {
+        cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
             window.click(id, cx);
         })
@@ -1128,12 +1139,16 @@ mod tests {
         cx.run_until_parked();
     }
 
+    fn click(cx: &mut TestAppContext, f: &Fixture, id: &'static str) {
+        let window = prompt_window(cx, f).expect("a prompt is open");
+        click_in(cx, window, id);
+    }
+
     /// The prompt on screen, as its accessible label.
     fn prompt(cx: &mut TestAppContext, f: &Fixture) -> Option<String> {
-        // Past the dialog's exit animation.
-        cx.executor().advance_clock(Duration::from_secs(1));
         cx.run_until_parked();
-        cx.update_window(f.window, |_, window, cx| {
+        let window = prompt_window(cx, f)?;
+        cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
             window
                 .try_find("mcp-approval")
@@ -1320,7 +1335,8 @@ mod tests {
         assert_eq!(prompt(cx, &f), None);
     }
 
-    /// Opens a dialog of another flow (a lone `other-ok` button).
+    /// Opens a dialog of another flow in the workspace window (a lone
+    /// `other-ok` button).
     fn open_other(cx: &mut TestAppContext, f: &Fixture) {
         use gpui_kit::ParentElement as _;
         use gpui_kit::component::WindowExt as _;
@@ -1339,77 +1355,111 @@ mod tests {
         use gpui_kit::component::WindowExt as _;
         cx.update_window(f.window, |_, window, cx| window.close_dialog(cx))
             .unwrap();
-    }
-
-    fn has(cx: &mut TestAppContext, f: &Fixture, id: &'static str) -> bool {
+        // Past its exit animation.
         cx.executor().advance_clock(Duration::from_secs(1));
         cx.run_until_parked();
+    }
+
+    /// Whether the workspace window shows another flow's dialog.
+    fn other_open(cx: &mut TestAppContext, f: &Fixture) -> bool {
+        use gpui_kit::component::WindowExt as _;
         cx.update_window(f.window, |_, window, cx| {
             window.render_frame(cx);
-            window.try_find(id).is_some()
+            window.has_active_dialog(cx) && window.try_find("other-ok").is_some()
         })
         .unwrap()
     }
 
+    /// Every way a prompt ends leaves one window (the workspace's), and
+    /// another flow's dialog opened before or after it is untouched and
+    /// still closes on its own.
     #[gpui_kit::test]
-    fn settling_under_another_dialog_leaves_it_alone(cx: &mut TestAppContext) {
-        let f = open(cx, McpSettings::default());
-        initialize(cx, 1, CLIENT);
-        open_other(cx, &f);
-        // The prompt times out beneath the other dialog.
-        cx.executor().advance_clock(Duration::from_secs(120));
-        cx.run_until_parked();
-        assert_eq!(state(cx, 1), Some(ConnState::Closed));
-        assert!(has(cx, &f, "other-ok"), "the other dialog survived");
-        assert!(!has(cx, &f, "mcp-approval"));
-        // Once the other flow closes its dialog, nothing of ours is left to
-        // swallow a later close.
-        close_newest(cx, &f);
-        assert!(!has(cx, &f, "other-ok"));
-        open_other(cx, &f);
-        close_newest(cx, &f);
-        assert!(!has(cx, &f, "mcp-approval"));
-        assert!(!has(cx, &f, "other-ok"));
+    fn prompt_window_goes_and_other_dialogs_stay(cx: &mut TestAppContext) {
+        #[derive(Clone, Copy)]
+        enum End {
+            AllowOnce,
+            AlwaysAllow,
+            Deny,
+            Timeout,
+            ClientLeaves,
+            TurnedOff,
+        }
+        for (i, end) in [
+            End::AllowOnce,
+            End::AlwaysAllow,
+            End::Deny,
+            End::Timeout,
+            End::ClientLeaves,
+            End::TurnedOff,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for dialog_first in [true, false] {
+                let f = open(cx, McpSettings::default());
+                set_enabled(cx, &f, true);
+                assert_eq!(windows(cx), 1);
+                if dialog_first {
+                    open_other(cx, &f);
+                }
+                initialize(cx, 1, CLIENT);
+                if !dialog_first {
+                    open_other(cx, &f);
+                }
+                cx.run_until_parked();
+                assert_eq!(windows(cx), 2, "case {i}: the prompt has its own window");
+                match end {
+                    End::AllowOnce => click(cx, &f, "mcp-allow-once"),
+                    End::AlwaysAllow => click(cx, &f, "mcp-allow-always"),
+                    End::Deny => click(cx, &f, "mcp-deny"),
+                    End::Timeout => {
+                        cx.executor().advance_clock(Duration::from_secs(120));
+                        cx.run_until_parked();
+                    }
+                    End::ClientLeaves => inject(cx, Event::Closed { conn: 1 }),
+                    End::TurnedOff => set_enabled(cx, &f, false),
+                }
+                assert_eq!(windows(cx), 1, "case {i}: the prompt window is gone");
+                assert!(other_open(cx, &f), "case {i}: the other dialog stays");
+                close_newest(cx, &f);
+                assert!(!other_open(cx, &f), "case {i}: and closes by itself");
+                assert!(!cx.update(|cx| cx.default_global::<Log>().asked.is_empty()));
+                // Next case: a fresh app.
+                cx.update(|cx| {
+                    for w in cx.windows() {
+                        let _ = w.update(cx, |_, window, _| window.remove_window());
+                    }
+                });
+                cx.run_until_parked();
+            }
+        }
     }
 
     #[gpui_kit::test]
-    fn leftover_prompt_never_absorbs_a_later_close(cx: &mut TestAppContext) {
+    fn waiting_prompts_share_one_window_at_a_time(cx: &mut TestAppContext) {
         let f = open(cx, McpSettings::default());
-        initialize(cx, 1, CLIENT);
-        open_other(cx, &f);
-        click(cx, &f, "other-ok");
-        // The client leaves while the other dialog is on top.
-        inject(cx, Event::Closed { conn: 1 });
-        assert!(has(cx, &f, "other-ok"));
-        assert!(!has(cx, &f, "mcp-approval"));
-        // A third flow's dialog, then its close: only it goes.
-        open_other(cx, &f);
-        close_newest(cx, &f);
-        assert!(has(cx, &f, "other-ok"), "the first other dialog stays");
-        close_newest(cx, &f);
-        assert!(!has(cx, &f, "other-ok"));
+        connect_from(cx, 1, "/a", "First");
+        connect_from(cx, 2, "/b", "Second");
+        assert_eq!(windows(cx), 2);
+        click(cx, &f, "mcp-allow-once");
+        assert_eq!(windows(cx), 2, "the next one took its place");
+        assert!(prompt(cx, &f).unwrap().starts_with("Allow Second"));
+        click(cx, &f, "mcp-deny");
+        assert_eq!(windows(cx), 1);
     }
 
     #[gpui_kit::test]
-    fn prompt_closed_by_another_flow_comes_back(cx: &mut TestAppContext) {
+    fn closing_the_prompt_window_denies(cx: &mut TestAppContext) {
         let f = open(cx, McpSettings::default());
-        open_other(cx, &f);
         initialize(cx, 1, CLIENT);
-        assert!(has(cx, &f, "mcp-approval"));
-        // The other flow's own close hits the newest dialog: the prompt.
-        close_newest(cx, &f);
-        // Its exit plays, the dialog unmounts, the prompt opens again.
-        has(cx, &f, "mcp-approval");
-        assert!(has(cx, &f, "mcp-approval"), "still the question");
-        assert!(matches!(
-            state(cx, 1),
-            Some(ConnState::AwaitingApproval { .. })
-        ));
-        // The clock still denies, and only the prompt goes.
-        cx.executor().advance_clock(Duration::from_secs(120));
+        call(cx, 1, 1, "__echo", json!({}));
+        let window = prompt_window(cx, &f).unwrap();
+        // The title bar's close button.
+        let mut visual = gpui_kit::VisualTestContext::from_window(window, cx);
+        assert!(visual.simulate_close());
         cx.run_until_parked();
         assert_eq!(state(cx, 1), Some(ConnState::Closed));
-        assert!(!has(cx, &f, "mcp-approval"));
-        assert!(has(cx, &f, "other-ok"), "the other dialog survived");
+        assert_eq!(answers(cx)[0].1["error"]["code"], -32001);
+        assert_eq!(windows(cx), 1);
     }
 }
