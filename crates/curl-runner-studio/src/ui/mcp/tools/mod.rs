@@ -12,6 +12,8 @@ pub fn tools() -> &'static [(ToolSpec, ToolFn)] {
 
 fn all() -> Vec<(ToolSpec, ToolFn)> {
     let tools = Vec::new();
+    #[cfg(any(test, feature = "mcp-controls"))]
+    let tools = [tools, super::controls::tools()].concat();
     #[cfg(test)]
     let tools = [tools, testing::tools()].concat();
     tools

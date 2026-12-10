@@ -14,6 +14,11 @@ default = ["server"]
 # behind it. On by default and in releases; `--no-default-features` builds the
 # local-only studio.
 server = []
+# The MCP `ui_*` control tools (snapshot, click, type...) for dev and E2E
+# verification builds only; never in releases. They read GPUI's element
+# registry, which exists only with gpui-kit's `test-support` (it forwards to
+# gpui-base's) and adds per-frame work.
+mcp-controls = ["gpui-kit/test-support"]
 
 [[bin]]
 name = "curl-runner-studio"

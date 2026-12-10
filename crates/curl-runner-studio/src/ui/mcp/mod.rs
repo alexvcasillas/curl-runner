@@ -3,6 +3,8 @@
 //! main thread, one at a time, in arrival order.
 
 mod approval;
+#[cfg(any(test, feature = "mcp-controls"))]
+mod controls;
 pub mod tools;
 
 pub use tools::tools;

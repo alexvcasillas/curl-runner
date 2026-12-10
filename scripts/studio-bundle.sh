@@ -8,21 +8,24 @@
 # registers it with LaunchServices, which then sends it the scheme's links.
 # The server-backed UI is on by default, as released; `--local` builds the
 # local-only studio (no sign-in, no shared links). `--server` is accepted and
-# changes nothing. `--universal` builds arm64 and x86_64 and
-# joins them with lipo. The icon comes from assets/AppIcon.icns
+# changes nothing. `--mcp-controls` adds the MCP `ui_*` control tools, for
+# verification bundles only (never a release). `--universal` builds arm64
+# and x86_64 and joins them with lipo. The icon comes from assets/AppIcon.icns
 # (scripts/studio-icon.sh renders it).
-# Usage: studio-bundle.sh [--release] [--universal] [--local] [repo-root]
+# Usage: studio-bundle.sh [--release] [--universal] [--local] [--mcp-controls] [repo-root]
 set -euo pipefail
 
 PROFILE=debug
 LOCAL=
 UNIVERSAL=
+CONTROLS=
 while [[ "${1:-}" == --* ]]; do
   case "$1" in
     --release) PROFILE=release ;;
     --universal) UNIVERSAL=1 ;;
     --server) ;;
     --local) LOCAL=1 ;;
+    --mcp-controls) CONTROLS=1 ;;
     *)
       echo "error: unknown option $1" >&2
       exit 1
@@ -56,6 +59,7 @@ ICON="$ROOT/crates/curl-runner-studio/assets/AppIcon.icns"
 cargo_flags=(--manifest-path "$ROOT/Cargo.toml" -p curl-runner-studio)
 [[ "$PROFILE" == release ]] && cargo_flags+=(--release)
 [[ -n "$LOCAL" ]] && cargo_flags+=(--no-default-features)
+[[ -n "$CONTROLS" ]] && cargo_flags+=(--features mcp-controls)
 
 APP="$TARGET/studio/curl-runner studio.app"
 rm -rf "$APP"
