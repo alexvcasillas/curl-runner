@@ -83,21 +83,10 @@ impl CollectionSettings {
             ValueWrite::Keychain if asks_copies && confirmed == Confirmed::KeepCopy => secrets
                 .set(&service, &name, &value)
                 .map_err(std::io::Error::other),
-            ValueWrite::Keychain => move_to_keychain(&root, &env, &name, &value, secrets, &service)
-                .inspect(|()| {
-                    let failed: Vec<String> = copies
-                        .iter()
-                        .filter(|p| **p != own_file && !p.to_string_lossy().ends_with(".local"))
-                        .filter_map(|p| {
-                            remove_env_var_at(&root, p, &name)
-                                .err()
-                                .map(|e| e.to_string())
-                        })
-                        .collect();
-                    if !failed.is_empty() {
-                        leftover = Some(failed.join("; "));
-                    }
-                }),
+            ValueWrite::Keychain => {
+                to_keychain(&root, &env, &name, &value, &copies, secrets, &service)
+                    .map(|left| leftover = left)
+            }
             ValueWrite::File => write_env_var(&root, &env, &name, &value),
             ValueWrite::KeychainToFile => {
                 let value = (d.edited || d.read_error.is_none()).then_some(value.as_str());

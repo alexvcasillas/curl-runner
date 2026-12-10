@@ -19,6 +19,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+pub(super) use ::testkit::{Response, TestServer};
+
 pub(super) const REQUEST: &str =
     "request:\n  name: A\n  url: https://api.example.com/a\n  method: GET\n";
 
@@ -32,8 +34,17 @@ pub(super) struct Fixture {
 
 /// A signed-in, online workspace window on a folder with `a.yaml`.
 pub(super) fn open(cx: &mut TestAppContext) -> Fixture {
+    open_with(cx, &[("a.yaml", REQUEST)])
+}
+
+/// [`open`] on a folder holding `files` (path, text) instead.
+pub(super) fn open_with(cx: &mut TestAppContext, files: &[(&str, &str)]) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("a.yaml"), REQUEST).unwrap();
+    for (rel, text) in files {
+        let path = dir.path().join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
     let backend = test_backend();
     testing::sign_in(&*backend);
     let state = tempfile::tempdir().unwrap();

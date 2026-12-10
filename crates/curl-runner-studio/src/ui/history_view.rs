@@ -161,7 +161,7 @@ pub fn unchanged_note(unchanged: usize) -> String {
 
 /// What a newly failing request failed on: its failed checks, the status
 /// check as `status 409`.
-fn failure_detail(r: &StoredResult) -> String {
+pub fn failure_detail(r: &StoredResult) -> String {
     let parts: Vec<String> = r
         .failed_checks
         .iter()

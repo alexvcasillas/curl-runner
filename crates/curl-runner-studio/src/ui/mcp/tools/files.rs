@@ -8,8 +8,10 @@
 mod tests;
 
 use super::super::{ToolFn, ToolOutcome};
-use super::{CLOSED, done, into_result, str_arg};
-use crate::mcp::paths;
+use super::{
+    CLOSED, NO_COLLECTION, done, into_result, is_request_file, rel_arg, request_file_arg, root_of,
+    shown, str_arg,
+};
 use crate::mcp::protocol::{ToolResult, ToolSpec};
 use crate::model::collection::TreeNode;
 use crate::model::diagnostics::{StudioDiagnostic, diagnose_file, problem_order};
@@ -24,8 +26,6 @@ use gpui_kit::{AppContext as _, Context, Window};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-
-const NO_COLLECTION: &str = "No collection is open.";
 
 pub fn tools() -> Vec<(ToolSpec, ToolFn)> {
     let spec = |name, description, schema: Value| ToolSpec {
@@ -154,28 +154,6 @@ pub fn tools() -> Vec<(ToolSpec, ToolFn)> {
     ]
 }
 
-/// The open collection's root, as the workspace holds it.
-fn root_of(ws: &Workspace) -> Result<PathBuf, String> {
-    ws.state
-        .collection
-        .as_ref()
-        .map(|c| c.root.clone())
-        .ok_or_else(|| NO_COLLECTION.to_string())
-}
-
-/// `args[key]`: a path in the open collection, relative to its root, as
-/// named (`""` is the root itself). [`paths::resolve`] confines it; the
-/// entry itself is what the tools act on, so a symlink is renamed or
-/// deleted as the sidebar does, not its target.
-fn rel_arg(ws: &Workspace, args: &Value, key: &str) -> Result<PathBuf, String> {
-    let text = str_arg(args, key)?;
-    paths::resolve(&root_of(ws)?, text)?;
-    Ok(Path::new(text)
-        .components()
-        .filter(|c| matches!(c, std::path::Component::Normal(_)))
-        .collect())
-}
-
 /// An optional folder argument: the root when it is left out.
 fn folder_arg(ws: &Workspace, args: &Value, key: &str) -> Result<PathBuf, String> {
     if args.get(key).is_none_or(Value::is_null) {
@@ -184,27 +162,6 @@ fn folder_arg(ws: &Workspace, args: &Value, key: &str) -> Result<PathBuf, String
     let rel = rel_arg(ws, args, key)?;
     if root_of(ws)?.join(&rel).is_file() {
         return Err(format!("{} is a file, not a folder.", shown(&rel)));
-    }
-    Ok(rel)
-}
-
-fn is_request_file(rel: &Path) -> bool {
-    rel.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("yaml") || e.eq_ignore_ascii_case("yml"))
-}
-
-/// `args[key]`: a request file's path (it may not exist yet).
-fn request_file_arg(ws: &Workspace, args: &Value, key: &str) -> Result<PathBuf, String> {
-    let rel = rel_arg(ws, args, key)?;
-    if !is_request_file(&rel) {
-        return Err(format!(
-            "{} isn't a request file: give a .yaml or .yml path.",
-            str_arg(args, key)?
-        ));
-    }
-    if root_of(ws)?.join(&rel).is_dir() {
-        return Err(format!("{} is a folder.", shown(&rel)));
     }
     Ok(rel)
 }
@@ -230,10 +187,6 @@ fn entry_arg(ws: &Workspace, args: &Value, key: &str) -> Result<PathBuf, String>
     } else {
         Err(format!("{} doesn't exist.", shown(&rel)))
     }
-}
-
-fn shown(rel: &Path) -> String {
-    rel.display().to_string()
 }
 
 fn list_files(ws: &Workspace) -> Result<Value, String> {

@@ -634,7 +634,12 @@ impl Workspace {
 
     /// Picks `name` as the user would: the picker shows it and it is
     /// remembered.
-    fn pick_environment(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn pick_environment(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.set_environment(name, cx);
         let at = self.environments.iter().position(|e| e == name);
         if let (Some(select), Some(at)) = (&self.env_select, at) {

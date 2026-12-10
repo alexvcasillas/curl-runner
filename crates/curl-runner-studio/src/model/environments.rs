@@ -405,7 +405,7 @@ fn check_environment_name(name: &str) -> io::Result<()> {
 }
 
 /// A name a `.env` line can set and core's parser reads back.
-fn check_var_name(name: &str) -> io::Result<()> {
+pub fn check_var_name(name: &str) -> io::Result<()> {
     let bad = name.is_empty()
         || name.starts_with('#')
         || name.contains('=')

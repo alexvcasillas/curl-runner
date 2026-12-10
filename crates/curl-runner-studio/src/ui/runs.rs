@@ -121,6 +121,8 @@ pub struct Runs {
     target: Option<RunTarget>,
     /// The active run's files, by group.
     groups: Vec<PathBuf>,
+    /// The file the last run could not load (no groups then).
+    load_failed: Option<PathBuf>,
     /// [`text_hash`] of each group's file as the run read it from disk.
     group_hashes: Vec<Option<u64>>,
     env: String,
@@ -139,6 +141,7 @@ impl Runs {
         self.active = Some(handle);
         self.target = Some(target);
         self.groups.clear();
+        self.load_failed = None;
         self.progress = None;
         self.max_attempts.clear();
         self.last_started = None;
@@ -149,6 +152,15 @@ impl Runs {
     /// What the active run runs.
     pub fn target(&self) -> Option<&RunTarget> {
         self.target.as_ref()
+    }
+
+    /// The files the last run ran, in order, or the one it could not load.
+    /// They stay after it finishes, until the next run begins.
+    pub fn ran_files(&self) -> impl Iterator<Item = &Path> {
+        self.groups
+            .iter()
+            .chain(&self.load_failed)
+            .map(PathBuf::as_path)
     }
 
     /// The environment the active run uses.
@@ -341,6 +353,7 @@ impl Runs {
             }
             RunEvent::LoadFailed { file, message } => {
                 let env = self.env.clone();
+                self.load_failed = Some(file.clone());
                 self.last
                     .entry(file)
                     .or_insert_with(|| FileRun::new(&env))
@@ -810,6 +823,32 @@ mod tests {
             message: "bad".into(),
         });
         assert_eq!(r.status(Path::new("b.yaml"), None), RunStatus::Failed);
+    }
+
+    #[test]
+    fn ran_files_are_the_last_runs_until_the_next_begins() {
+        let mut r = runs(RunTarget::Collection);
+        r.apply(RunEvent::Started {
+            total: 2,
+            groups: vec![("a.yaml".into(), 1), ("b/c.yaml".into(), 1)],
+            config: Default::default(),
+            keychain_names: vec![],
+        });
+        r.apply(finished(vec![]));
+        let ran: Vec<&Path> = r.ran_files().collect();
+        assert_eq!(ran, [Path::new("a.yaml"), Path::new("b/c.yaml")]);
+
+        // A run that could not load ran only the file it named.
+        let (_tx, events) = std::sync::mpsc::channel::<RunEvent>();
+        let handle = crate::model::run::RunHandle::for_test(events);
+        r.begin(RunTarget::Collection, Path::new("/c"), "staging", handle);
+        assert_eq!(r.ran_files().count(), 0);
+        r.apply(RunEvent::LoadFailed {
+            file: "bad.yaml".into(),
+            message: "bad".into(),
+        });
+        let ran: Vec<&Path> = r.ran_files().collect();
+        assert_eq!(ran, [Path::new("bad.yaml")]);
     }
 
     #[test]

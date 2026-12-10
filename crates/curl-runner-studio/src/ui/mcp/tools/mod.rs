@@ -1,11 +1,17 @@
 //! The tools MCP clients can call: one static list, in `tools/list` order.
 
 use super::{ToolFn, ToolOutcome};
+use crate::mcp::paths;
 use crate::mcp::protocol::{ToolResult, ToolSpec};
+use crate::ui::workspace::Workspace;
+use gpui_kit::{AsyncWindowContext, Context, WeakEntity, Window};
 use serde_json::Value;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 mod files;
+mod running;
 mod status;
 #[cfg(test)]
 mod testkit;
@@ -20,7 +26,7 @@ pub fn tools() -> &'static [(ToolSpec, ToolFn)] {
 }
 
 fn all() -> Vec<(ToolSpec, ToolFn)> {
-    let tools = [status::tools(), files::tools()].concat();
+    let tools = [status::tools(), files::tools(), running::tools()].concat();
     #[cfg(any(test, feature = "mcp-controls"))]
     let tools = [tools, super::controls::tools()].concat();
     #[cfg(test)]
@@ -46,6 +52,82 @@ fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| format!("{key} must be a non-empty string"))
+}
+
+const NO_COLLECTION: &str = "No collection is open.";
+
+/// The open collection's root, as the workspace holds it.
+fn root_of(ws: &Workspace) -> Result<PathBuf, String> {
+    ws.state
+        .collection
+        .as_ref()
+        .map(|c| c.root.clone())
+        .ok_or_else(|| NO_COLLECTION.to_string())
+}
+
+/// `args[key]`: a path in the open collection, relative to its root, as
+/// named (`""` is the root itself). [`paths::resolve`] confines it; the
+/// entry itself is what the tools act on, so a symlink is renamed or
+/// deleted as the sidebar does, not its target.
+fn rel_arg(ws: &Workspace, args: &Value, key: &str) -> Result<PathBuf, String> {
+    let text = str_arg(args, key)?;
+    paths::resolve(&root_of(ws)?, text)?;
+    Ok(Path::new(text)
+        .components()
+        .filter(|c| matches!(c, std::path::Component::Normal(_)))
+        .collect())
+}
+
+fn is_request_file(rel: &Path) -> bool {
+    rel.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("yaml") || e.eq_ignore_ascii_case("yml"))
+}
+
+/// `args[key]`: a request file's path (it may not exist yet).
+fn request_file_arg(ws: &Workspace, args: &Value, key: &str) -> Result<PathBuf, String> {
+    let rel = rel_arg(ws, args, key)?;
+    if !is_request_file(&rel) {
+        return Err(format!(
+            "{} isn't a request file: give a .yaml or .yml path.",
+            str_arg(args, key)?
+        ));
+    }
+    if root_of(ws)?.join(&rel).is_dir() {
+        return Err(format!("{} is a folder.", shown(&rel)));
+    }
+    Ok(rel)
+}
+
+fn shown(rel: &Path) -> String {
+    rel.display().to_string()
+}
+
+/// How often a waiting tool looks again.
+const POLL: Duration = Duration::from_millis(50);
+
+/// Polls `check` on the workspace until it answers, at most until
+/// `deadline` (the caller's timeout: past it nobody waits, so the
+/// polling stops too).
+async fn until<T>(
+    ws: &WeakEntity<Workspace>,
+    deadline: Instant,
+    cx: &mut AsyncWindowContext,
+    mut check: impl FnMut(&mut Workspace, &mut Window, &mut Context<Workspace>) -> Option<T>,
+) -> Result<T, String> {
+    let deadline = deadline + POLL * 2;
+    loop {
+        if let Some(answer) = ws
+            .update_in(cx, |ws, window, cx| check(ws, window, cx))
+            .map_err(|_| CLOSED.to_string())?
+        {
+            return Ok(answer);
+        }
+        if cx.background_executor().now() >= deadline {
+            return Err("Timed out".into());
+        }
+        cx.background_executor().timer(POLL).await;
+    }
 }
 
 /// Tools that exercise the host: `__echo` answers at once, `__wait` after

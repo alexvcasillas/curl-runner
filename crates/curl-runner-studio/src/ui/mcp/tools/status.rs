@@ -421,6 +421,7 @@ fn update_collection_settings(
 /// The tools that need the server: Open from Cloud and shared links.
 #[cfg(feature = "server")]
 mod server {
+    use super::super::until;
     use super::*;
     use crate::model::backend::{CollectionSource, SharedCollection};
     use crate::model::collection_meta::CollectionMeta;
@@ -428,34 +429,7 @@ mod server {
     use crate::ui::open_shared::{Step, sign_in_text};
     use crate::ui::sync::SyncLine;
     use gpui_kit::{AsyncWindowContext, WeakEntity};
-    use std::time::{Duration, Instant};
-
-    /// How often a waiting tool looks again.
-    const POLL: Duration = Duration::from_millis(50);
-
-    /// Polls `check` on the workspace until it answers, at most until
-    /// `deadline` (the caller's timeout: past it nobody waits, so the
-    /// polling stops too).
-    async fn until<T>(
-        ws: &WeakEntity<Workspace>,
-        deadline: Instant,
-        cx: &mut AsyncWindowContext,
-        mut check: impl FnMut(&mut Workspace, &mut Window, &mut Context<Workspace>) -> Option<T>,
-    ) -> Result<T, String> {
-        let deadline = deadline + POLL * 2;
-        loop {
-            if let Some(answer) = ws
-                .update_in(cx, |ws, window, cx| check(ws, window, cx))
-                .map_err(|_| CLOSED.to_string())?
-            {
-                return Ok(answer);
-            }
-            if cx.background_executor().now() >= deadline {
-                return Err("Timed out".into());
-            }
-            cx.background_executor().timer(POLL).await;
-        }
-    }
+    use std::time::Instant;
 
     pub fn tools() -> Vec<(ToolSpec, ToolFn)> {
         let timeout =
