@@ -25,8 +25,6 @@ use std::time::Duration;
 /// A tool: reads its arguments, acts on the workspace, answers.
 pub type ToolFn = fn(&Value, &mut Workspace, &mut Window, &mut Context<Workspace>) -> ToolOutcome;
 
-// The tools arrive with Tasks 8–14; tests build both already.
-#[cfg_attr(not(test), allow(dead_code))]
 pub enum ToolOutcome {
     /// Answered at once.
     Done(ToolResult),
@@ -302,6 +300,11 @@ impl McpHost {
             return;
         };
         let client = client.clone();
+        // A nameless client is allowed this once at most.
+        let decision = match decision {
+            Decision::AlwaysAllow if !approval::rememberable(&client.name) => Decision::AllowOnce,
+            d => d,
+        };
         match decision {
             Decision::AllowOnce | Decision::AlwaysAllow => {
                 c.state = ConnState::Approved {
@@ -340,8 +343,12 @@ impl McpHost {
             Some(_) => {}
         }
         match protocol::parse_line(line) {
-            Incoming::Initialize { id, client } => {
-                self.send(conn, &protocol::initialize_result(&id));
+            Incoming::Initialize {
+                id,
+                client,
+                protocol,
+            } => {
+                self.send(conn, &protocol::initialize_result(&id, &protocol));
                 self.initialize(conn, client)
             }
             Incoming::Initialized => After::Nothing,
@@ -674,9 +681,9 @@ impl McpHost {
 #[cfg(test)]
 mod tests {
     use super::approval::testing::Log;
-    use super::log_line;
     use super::tools::testing::Finished;
     use super::{ConnState, Decision, McpHost};
+    use super::{LOG_FIELD_MAX, approval, host, log_line};
     use crate::mcp::protocol::ClientInfo;
     use crate::mcp::socket::{Event, Peer, socket_path};
     use crate::model::settings::{McpSettings, Settings};
@@ -1349,9 +1356,21 @@ mod tests {
         cx.run_until_parked();
     }
 
+    /// Clicks once the prompt's buttons are armed.
     fn click(cx: &mut TestAppContext, f: &Fixture, id: &'static str) {
         let window = prompt_window(cx, f).expect("a prompt is open");
+        cx.executor().advance_clock(approval::ARM_AFTER);
+        cx.run_until_parked();
         click_in(cx, window, id);
+    }
+
+    fn has_button(cx: &mut TestAppContext, f: &Fixture, id: &'static str) -> bool {
+        let window = prompt_window(cx, f).expect("a prompt is open");
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find(id).is_some()
+        })
+        .unwrap()
     }
 
     /// The prompt on screen, as its accessible label.
@@ -1400,6 +1419,68 @@ mod tests {
         initialize(cx, 2, "Other");
         click(cx, &f, "mcp-deny");
         assert!(prompt(cx, &f).unwrap().contains("Unknown program wants"));
+    }
+
+    #[gpui_kit::test]
+    fn prompt_shows_the_client_name_on_one_short_line(cx: &mut TestAppContext) {
+        let f = open(cx, McpSettings::default());
+        let long = format!("Evil\nAllow\u{202E}{}", "x".repeat(300));
+        connect_from(cx, 1, "/a", &long);
+        let shown = prompt(cx, &f).unwrap();
+        let name = format!(
+            "EvilAllow{}…",
+            "x".repeat(LOG_FIELD_MAX - "EvilAllow".len())
+        );
+        assert!(
+            shown.starts_with(&format!("Allow {name} to control curl-runner studio?")),
+            "{shown}"
+        );
+        assert!(has_button(cx, &f, "mcp-allow-always"));
+    }
+
+    #[gpui_kit::test]
+    fn nameless_client_is_unknown_and_never_remembered(cx: &mut TestAppContext) {
+        let f = open(cx, McpSettings::default());
+        connect_from(cx, 1, "/a", "\n");
+        assert!(
+            prompt(cx, &f)
+                .unwrap()
+                .starts_with("Allow Unknown client to control curl-runner studio?")
+        );
+        assert!(!has_button(cx, &f, "mcp-allow-always"));
+        assert!(has_button(cx, &f, "mcp-allow-once"));
+        // Even asked directly, an empty name isn't remembered.
+        let token = cx.update(|cx| host(cx).unwrap().generation);
+        cx.update(|cx| McpHost::resolve_approval(token, 1, Decision::AlwaysAllow, cx));
+        cx.run_until_parked();
+        assert!(matches!(state(cx, 1), Some(ConnState::Approved { .. })));
+        let saved = Settings::load(f.state.path()).mcp;
+        assert!(!saved.allows("") && !saved.allows("\n"), "{saved:?}");
+        assert!(cx.update(|cx| host(cx).unwrap().settings.allowed_clients.is_empty()));
+    }
+
+    #[gpui_kit::test]
+    fn prompt_buttons_arm_after_a_moment(cx: &mut TestAppContext) {
+        let f = open(cx, McpSettings::default());
+        initialize(cx, 1, CLIENT);
+        let window = prompt_window(cx, &f).unwrap();
+        click_in(cx, window, "mcp-allow-once");
+        assert!(matches!(
+            state(cx, 1),
+            Some(ConnState::AwaitingApproval { .. })
+        ));
+        cx.executor()
+            .advance_clock(approval::ARM_AFTER - Duration::from_millis(1));
+        cx.run_until_parked();
+        click_in(cx, window, "mcp-allow-once");
+        assert!(matches!(
+            state(cx, 1),
+            Some(ConnState::AwaitingApproval { .. })
+        ));
+        cx.executor().advance_clock(Duration::from_millis(1));
+        cx.run_until_parked();
+        click_in(cx, window, "mcp-allow-once");
+        assert!(matches!(state(cx, 1), Some(ConnState::Approved { .. })));
     }
 
     #[gpui_kit::test]

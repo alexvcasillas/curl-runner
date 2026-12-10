@@ -3,6 +3,9 @@
 use serde_json::{Value, json};
 
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
+/// The versions the server speaks, oldest first: a client asking for one of
+/// them gets it back, any other gets the latest.
+pub const SUPPORTED_VERSIONS: [&str; 3] = ["2024-11-05", "2025-03-26", PROTOCOL_VERSION];
 pub const SERVER_NAME: &str = "curl-runner-studio";
 
 /// A JSON-RPC error object.
@@ -61,6 +64,8 @@ pub enum Incoming {
     Initialize {
         id: Value,
         client: ClientInfo,
+        /// The `protocolVersion` the client asked for; empty when missing.
+        protocol: String,
     },
     Initialized,
     ListTools {
@@ -128,6 +133,11 @@ pub fn parse_line(line: &str) -> Incoming {
                     name: field("name"),
                     version: field("version"),
                 },
+                protocol: params
+                    .and_then(|p| p.get("protocolVersion"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
             }
         }
         "tools/list" => match need_id(id) {
@@ -163,11 +173,17 @@ fn response(id: &Value, result: Value) -> String {
     json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string()
 }
 
-pub fn initialize_result(id: &Value) -> String {
+/// The `initialize` answer, in the client's `requested` version when the
+/// server speaks it.
+pub fn initialize_result(id: &Value, requested: &str) -> String {
+    let version = SUPPORTED_VERSIONS
+        .into_iter()
+        .find(|v| *v == requested)
+        .unwrap_or(PROTOCOL_VERSION);
     response(
         id,
         json!({
-            "protocolVersion": PROTOCOL_VERSION,
+            "protocolVersion": version,
             "capabilities": {"tools": {}},
             "serverInfo": {"name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION")},
         }),
@@ -232,7 +248,8 @@ mod tests {
                 client: ClientInfo {
                     name: "Claude Code".into(),
                     version: "2.1.0".into()
-                }
+                },
+                protocol: "2025-06-18".into(),
             }
         );
     }
@@ -304,11 +321,29 @@ mod tests {
 
     #[test]
     fn initialize_result_names_server_and_protocol() {
-        let s = initialize_result(&json!(1));
+        let s = initialize_result(&json!(1), "2025-06-18");
         assert!(s.contains("2025-06-18"));
         assert!(s.contains("curl-runner-studio"));
         assert!(s.contains(env!("CARGO_PKG_VERSION")));
         assert!(s.contains(r#""tools":{}"#));
+    }
+
+    #[test]
+    fn initialize_echoes_a_supported_version_else_the_latest() {
+        let answered = |requested: &str| {
+            let v: Value = serde_json::from_str(&initialize_result(&json!(1), requested)).unwrap();
+            v["result"]["protocolVersion"].as_str().unwrap().to_owned()
+        };
+        for v in ["2024-11-05", "2025-03-26", "2025-06-18"] {
+            assert_eq!(answered(v), v);
+        }
+        for v in ["2099-01-01", "", "2024-10-07"] {
+            assert_eq!(answered(v), "2025-06-18");
+        }
+        let line = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
+        assert!(
+            matches!(parse_line(line), Incoming::Initialize { protocol, .. } if protocol.is_empty())
+        );
     }
 
     #[test]
@@ -350,7 +385,7 @@ mod tests {
             input_schema: json!({"type": "object"}),
         };
         let outs = [
-            initialize_result(&json!(1)),
+            initialize_result(&json!(1), PROTOCOL_VERSION),
             tools_list_result(&json!(1), &[spec]),
             tool_call_result(
                 &json!(1),

@@ -170,6 +170,18 @@ fn collection_settings_marks_secret_names(cx: &mut TestAppContext) {
     assert!(e.contains("rename or move it in Finder"), "{e}");
 }
 
+#[gpui_kit::test]
+fn status_lists_a_sign_in_and_a_share_change_in_flight(cx: &mut TestAppContext) {
+    use crate::ui::sign_in::AssistantSignIn;
+    let f = open(cx);
+    f.ws.update(cx, |ws, _| {
+        ws.assistant_sign_in = Some(AssistantSignIn::Waiting);
+        ws.publish.share_changing = true;
+    });
+    let status = ok(call(cx, &f, "studio_status", json!({})));
+    assert_eq!(status["in_progress"], json!(["sign_in", "share"]));
+}
+
 #[cfg(feature = "server")]
 mod server {
     use super::*;

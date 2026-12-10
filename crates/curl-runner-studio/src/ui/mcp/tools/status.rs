@@ -141,6 +141,8 @@ fn status_json(ws: &Workspace, cx: &App) -> Value {
         ("open_shared_link", open_shared_busy),
         ("update", ws.updating.is_some()),
         ("import", super::files::importing(cx)),
+        ("sign_in", ws.assistant_sign_in.is_some()),
+        ("share", share_busy(ws, cx)),
     ]
     .into_iter()
     .filter_map(|(what, on)| on.then_some(what))
@@ -183,6 +185,17 @@ fn shared_link_busy(ws: &Workspace, cx: &App) -> bool {
 #[cfg(not(feature = "server"))]
 fn shared_link_busy(_: &Workspace, _: &App) -> bool {
     false
+}
+
+/// A sharing change on its way: `update_share`'s or the Share dialog's.
+#[cfg(feature = "server")]
+fn share_busy(ws: &Workspace, cx: &App) -> bool {
+    ws.publish.share_changing || ws.team_share_view().is_some_and(|v| v.read(cx).busy())
+}
+
+#[cfg(not(feature = "server"))]
+fn share_busy(ws: &Workspace, _: &App) -> bool {
+    ws.publish.share_changing
 }
 
 fn collection_json(ws: &Workspace) -> Value {

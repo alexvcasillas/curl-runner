@@ -4,7 +4,7 @@
 //! dialogs. The answer goes to [`super::McpHost::resolve_approval`], which
 //! tells this layer to settle.
 
-use super::{Decision, McpHost, host};
+use super::{Decision, McpHost, host, one_line};
 use crate::mcp::protocol::ClientInfo;
 use crate::mcp::socket::Peer;
 use crate::ui::color;
@@ -16,6 +16,9 @@ use std::time::Duration;
 
 /// An unanswered prompt denies after this long.
 const TIMEOUT: Duration = Duration::from_secs(120);
+/// The buttons ignore clicks this long after the prompt opens, so a click
+/// meant for another window can't answer it.
+pub const ARM_AFTER: Duration = Duration::from_millis(500);
 const WIDTH: f32 = 480.;
 const HEIGHT: f32 = 190.;
 
@@ -27,6 +30,8 @@ struct Pending {
     conn: u64,
     title: String,
     body: String,
+    /// Offers Always allow: only a client with a name can be remembered.
+    rememberable: bool,
 }
 
 struct Showing {
@@ -55,10 +60,15 @@ pub fn request(token: u64, conn: u64, client: &ClientInfo, peer: &Peer, cx: &mut
         .exe
         .as_ref()
         .map_or_else(|| "Unknown program".to_owned(), |p| p.display().to_string());
+    let name = shown_name(&client.name);
     let pending = Pending {
         token,
         conn,
-        title: format!("Allow {} to control curl-runner studio?", client.name),
+        rememberable: name.is_some(),
+        title: format!(
+            "Allow {} to control curl-runner studio?",
+            name.as_deref().unwrap_or("Unknown client")
+        ),
         body: format!(
             "{program} wants full control: it can run requests, edit files, sync, \
              publish and share as you."
@@ -69,6 +79,18 @@ pub fn request(token: u64, conn: u64, client: &ClientInfo, peer: &Peer, cx: &mut
     if a.showing.is_none() {
         show_next(cx);
     }
+}
+
+/// A client's name as the prompt shows it: one short line, `None` when
+/// nothing is left of it.
+fn shown_name(name: &str) -> Option<String> {
+    Some(one_line(name).trim().to_owned()).filter(|n| !n.is_empty())
+}
+
+/// Whether "Always allow" may remember `name`: never a name the prompt
+/// shows as Unknown client.
+pub fn rememberable(name: &str) -> bool {
+    shown_name(name).is_some()
 }
 
 /// `conn` is answered or gone: its prompt, shown or queued, goes away and
@@ -175,7 +197,7 @@ fn open(token: u64, conn: u64, cx: &mut App) {
             McpHost::resolve_approval(token, conn, Decision::Deny, cx);
             true
         });
-        cx.new(|_| Prompt { p })
+        cx.new(|cx| Prompt::new(p, cx))
     });
     match opened {
         Ok((window, _)) => {
@@ -194,14 +216,36 @@ fn open(token: u64, conn: u64, cx: &mut App) {
 /// The prompt window's content.
 struct Prompt {
     p: Pending,
+    /// Set [`ARM_AFTER`] after opening; until then clicks do nothing.
+    armed: bool,
+    _arm: Task<()>,
+}
+
+impl Prompt {
+    fn new(p: Pending, cx: &mut Context<Self>) -> Self {
+        let arm = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(ARM_AFTER).await;
+            let _ = this.update(cx, |this, cx| {
+                this.armed = true;
+                cx.notify();
+            });
+        });
+        Self {
+            p,
+            armed: false,
+            _arm: arm,
+        }
+    }
 }
 
 impl Render for Prompt {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let (token, conn) = (self.p.token, self.p.conn);
+        let (token, conn, armed) = (self.p.token, self.p.conn, self.armed);
         let answer = move |decision| {
             move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                McpHost::resolve_approval(token, conn, decision, cx)
+                if armed {
+                    McpHost::resolve_approval(token, conn, decision, cx)
+                }
             }
         };
         // Only an answer (or the clock, or the close button) ends the
@@ -246,12 +290,14 @@ impl Render for Prompt {
                             .label("Allow once")
                             .on_click(answer(Decision::AllowOnce)),
                     )
-                    .child(
-                        Button::new("mcp-allow-always")
-                            .primary()
-                            .label("Always allow")
-                            .on_click(answer(Decision::AlwaysAllow)),
-                    ),
+                    .when(self.p.rememberable, |row| {
+                        row.child(
+                            Button::new("mcp-allow-always")
+                                .primary()
+                                .label("Always allow")
+                                .on_click(answer(Decision::AlwaysAllow)),
+                        )
+                    }),
             )
     }
 }
