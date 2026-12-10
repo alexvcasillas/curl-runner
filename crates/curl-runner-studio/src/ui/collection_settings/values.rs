@@ -307,13 +307,19 @@ impl CollectionSettings {
         }
         // The mark goes once no environment's file or Keychain (names only)
         // has the name; an unreadable Keychain keeps it.
-        let left = self.environments.iter().any(|e| {
-            name_in_env_files(&self.root, e, name)
-                || self
-                    .secrets
-                    .try_names(&self.service_of(e, cx))
-                    .map_or(true, |n| n.iter().any(|n| n == name))
-        });
+        let id = &self.notes.read(cx).id;
+        let left = self
+            .environments
+            .iter()
+            .any(|e| name_in_env_files(&self.root, e, name))
+            || !keychain_holders(
+                &*self.secrets,
+                &self.collection,
+                id,
+                &self.environments,
+                name,
+            )
+            .is_empty();
         if !left {
             edit_notes(&self.notes, cx, |meta| meta.set_secret(name, false));
         }

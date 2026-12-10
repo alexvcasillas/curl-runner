@@ -256,6 +256,12 @@ impl OpenSharedView {
         self.sign_in_for.as_ref()
     }
 
+    /// Closes the flow, as its Close button does.
+    #[cfg(feature = "server")]
+    pub(super) fn close(&mut self, cx: &mut Context<Self>) {
+        cx.emit(OpenSharedEvent::Close);
+    }
+
     /// The variables the form asks for; locked ones (the owner's) are
     /// left out.
     #[cfg(feature = "server")]

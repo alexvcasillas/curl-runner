@@ -4,6 +4,7 @@ use crate::mcp::protocol::ToolResult;
 use crate::model::backend::{Backend, test_backend, testing};
 use crate::ui::state::{Connection, StateStore};
 use crate::ui::workspace::{Workspace, test_secrets};
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Bounds, Entity, Point, TestAppContext, WindowBounds,
     WindowOptions, px, size,
@@ -88,9 +89,13 @@ fn start(cx: &mut TestAppContext, f: &Fixture, name: &str, args: Value) -> Slot 
     slot
 }
 
-/// Waits for `slot`'s answer, moving the clock along, at most 5 s.
-fn answer(cx: &mut TestAppContext, slot: &Slot) -> Option<ToolResult> {
+/// Waits for `slot`'s answer, moving the clock along and drawing frames
+/// as the app does (a dialog takes focus as it first draws), at most 5 s.
+fn answer(cx: &mut TestAppContext, f: &Fixture, slot: &Slot) -> Option<ToolResult> {
     for _ in 0..100 {
+        cx.run_until_parked();
+        cx.update_window(f.window, |_, window, cx| window.render_frame(cx))
+            .unwrap();
         cx.run_until_parked();
         if let Some(result) = slot.borrow_mut().take() {
             return Some(result);
@@ -102,7 +107,7 @@ fn answer(cx: &mut TestAppContext, slot: &Slot) -> Option<ToolResult> {
 
 fn call(cx: &mut TestAppContext, f: &Fixture, name: &str, args: Value) -> ToolResult {
     let slot = start(cx, f, name, args);
-    answer(cx, &slot).unwrap_or_else(|| panic!("{name} answered"))
+    answer(cx, f, &slot).unwrap_or_else(|| panic!("{name} answered"))
 }
 
 fn ok(result: ToolResult) -> Value {
@@ -223,6 +228,16 @@ fn open_collection_refuses_unsaved_edits(cx: &mut TestAppContext) {
         json!({"path": path_arg(other.path())}),
     ));
     assert!(e.contains("Unsaved changes in a.yaml"), "{e}");
+    // Nor does a new collection's folder get made first.
+    let dir = other.path().join("new").join("api");
+    let e = err(call(
+        cx,
+        &f,
+        "new_collection",
+        json!({"path": path_arg(&dir)}),
+    ));
+    assert!(e.contains("Unsaved changes in a.yaml"), "{e}");
+    assert!(!other.path().join("new").exists());
     assert_eq!(root(cx, &f).as_deref(), Some(f.dir.path()));
 }
 
@@ -361,6 +376,36 @@ mod server {
             json!({"url": SHIPPING_LINK, "variables": {"NOPE": "x"}}),
         ));
         assert!(e.contains("doesn't ask for NOPE"), "{e}");
+        // A failed call takes its dialog away.
+        assert!(f.ws.read_with(cx, |ws, _| ws.open_shared_view().is_none()));
+        // One the user opened isn't replaced.
+        cx.update_window(f.window, |_, window, cx| {
+            f.ws.update(cx, |ws, cx| ws.open_shared(None, window, cx))
+        })
+        .unwrap();
+        let busy = ok(call(
+            cx,
+            &f,
+            "open_shared_link",
+            json!({"url": SHIPPING_LINK}),
+        ));
+        assert_eq!(busy["busy"], true, "{busy}");
+        assert!(
+            busy["message"]
+                .as_str()
+                .unwrap()
+                .contains("finish or close it")
+        );
+        cx.update_window(f.window, |_, window, cx| {
+            f.ws.update(cx, |ws, cx| {
+                if let Some(v) = ws.open_shared_view() {
+                    v.update(cx, |v, cx| v.close(cx));
+                }
+                let _ = window;
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
         // The Add held in flight: a second call answers busy, as the
         // dialog's Add waits.
         f.backend.dev().unwrap().hold_updates(true);
@@ -394,7 +439,7 @@ mod server {
         let status = ok(call(cx, &f, "studio_status", json!({})));
         assert_eq!(status["in_progress"], json!(["open_shared_link"]));
         f.backend.dev().unwrap().hold_updates(false);
-        let added = ok(answer(cx, &first).expect("added"));
+        let added = ok(answer(cx, &f, &first).expect("added"));
         assert_eq!(added["added"], true, "{added}");
         assert_eq!(added["from"], "Acme");
         // The secret went to the Keychain, never into an answer.
@@ -456,4 +501,33 @@ mod server {
         let e = err(call(cx, &f, "open_from_cloud", other));
         assert!(e.contains("isn't empty"), "{e}");
     }
+}
+
+#[gpui_kit::test]
+fn update_collection_settings_keeps_keychain_secrets_marked(cx: &mut TestAppContext) {
+    let f = open(cx);
+    ok(call(
+        cx,
+        &f,
+        "update_collection_settings",
+        json!({"secret_names": ["API_TOKEN", "OLD"], "name": null}),
+    ));
+    // API_TOKEN's value is in the Keychain for Default; OLD's is nowhere.
+    f.ws.read_with(cx, |ws, cx| {
+        let c = ws.state.collection.as_ref().unwrap();
+        let service = crate::model::secrets::service_name(&c.name, "Default", &ws.meta(cx).id);
+        ws.secrets.set(&service, "API_TOKEN", "tok-1").unwrap();
+    });
+    let out = ok(call(
+        cx,
+        &f,
+        "update_collection_settings",
+        json!({"secret_names": []}),
+    ));
+    assert_eq!(out["secret_names"], json!(["API_TOKEN"]), "{out}");
+    assert_eq!(
+        out["kept_secret"],
+        json!([{"name": "API_TOKEN", "reason": "in the Keychain for Default"}])
+    );
+    assert!(!out.to_string().contains("tok-1"));
 }

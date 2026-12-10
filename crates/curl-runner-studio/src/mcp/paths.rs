@@ -13,7 +13,7 @@ pub fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
     if rel.trim().is_empty() {
         return Err("Give a path inside the collection, e.g. \"users/get.yaml\".".into());
     }
-    if rel_path.is_absolute() || rel.starts_with('~') {
+    if rel_path.is_absolute() || rel == "~" || rel.starts_with("~/") {
         return Err(format!(
             "{rel} is absolute: give a path relative to the collection's folder."
         ));
@@ -107,6 +107,11 @@ mod tests {
         assert_eq!(
             resolve(root.path(), "./orders/new/post.yaml").unwrap(),
             real.join("orders/new/post.yaml")
+        );
+        // `~` only means home on its own or before a `/`.
+        assert_eq!(
+            resolve(root.path(), "~draft.yaml").unwrap(),
+            real.join("~draft.yaml")
         );
         // A link that stays inside is fine.
         std::os::unix::fs::symlink(real.join("users"), root.path().join("people")).unwrap();

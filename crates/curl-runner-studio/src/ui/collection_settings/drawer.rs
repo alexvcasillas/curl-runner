@@ -184,18 +184,18 @@ impl CollectionSettings {
 
     /// The other environments with a Keychain item for `name` (names only).
     pub(super) fn keychain_elsewhere(&self, name: &str, cx: &App) -> Vec<String> {
-        self.environments
-            .iter()
-            .filter(|e| **e != self.environment)
-            .filter(|e| {
-                let service = self.service_of(e, cx);
-                // Unreadable counts as holding it: the mark stays.
-                self.secrets
-                    .try_names(&service)
-                    .map_or(true, |n| n.iter().any(|n| n == name))
-            })
-            .map(|e| env_label(e))
-            .collect()
+        let id = &self.notes.read(cx).id;
+        keychain_holders(
+            &*self.secrets,
+            &self.collection,
+            id,
+            &self.environments,
+            name,
+        )
+        .iter()
+        .filter(|e| **e != self.environment)
+        .map(|e| env_label(e))
+        .collect()
     }
 
     pub(super) fn render_drawer(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {

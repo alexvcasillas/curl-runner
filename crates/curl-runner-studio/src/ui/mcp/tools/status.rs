@@ -9,6 +9,8 @@ mod tests;
 use super::super::{ToolFn, ToolOutcome};
 use crate::mcp::protocol::{ToolResult, ToolSpec};
 use crate::model::shared_copy::{STATE_FOLDER_TEXT, holds_studio_state};
+use crate::ui::collection_settings::keychain_holders;
+use crate::ui::inspector::env_label;
 use crate::ui::workspace::{Workspace, edit_notes};
 use gpui_kit::{App, Context, Window};
 use serde_json::{Value, json};
@@ -284,17 +286,37 @@ fn new_collection(
     if holds_studio_state(ws.store.base(), &dir) {
         return Err(STATE_FOLDER_TEXT.into());
     }
-    refuse_unsaved(ws)?;
-    // The dialog's picker can make a folder; so does this.
-    std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't make {}: {e}", dir.display()))?;
-    let (file, text) = crate::ui::new_dialog::starter_collection(&dir)?;
-    ws.create_collection(dir.clone(), file.clone(), text, window, cx);
-    if !is_open(ws, &dir) {
-        return Err(format!(
-            "Couldn't create a collection in {}.",
-            dir.display()
-        ));
+    if dir.exists() && !dir.is_dir() {
+        return Err(format!("{} isn't a folder.", dir.display()));
     }
+    refuse_unsaved(ws)?;
+    // The dialog's picker can make a folder; so does this. What this call
+    // made goes again if the collection isn't made.
+    let made = dir
+        .ancestors()
+        .take_while(|d| !d.exists())
+        .last()
+        .map(Path::to_path_buf);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't make {}: {e}", dir.display()))?;
+    let created = crate::ui::new_dialog::starter_collection(&dir).and_then(|(file, text)| {
+        ws.create_collection(dir.clone(), file.clone(), text, window, cx);
+        match is_open(ws, &dir) {
+            true => Ok(file),
+            false => Err(format!(
+                "Couldn't create a collection in {}.",
+                dir.display()
+            )),
+        }
+    });
+    let file = match created {
+        Ok(file) => file,
+        Err(e) => {
+            if let Some(made) = made {
+                let _ = std::fs::remove_dir_all(made);
+            }
+            return Err(e);
+        }
+    };
     Ok(json!({
         "collection": collection_json(ws),
         "file": file.display().to_string(),
@@ -351,10 +373,10 @@ fn update_collection_settings(
     if ws.state.collection.is_none() {
         return Err("No collection is open.".into());
     }
-    if args.get("name").is_some() {
+    if args.get("name").is_some_and(|n| !n.is_null()) {
         return Err(NAME_IS_FOLDER.into());
     }
-    let Some(names) = args.get("secret_names") else {
+    let Some(names) = args.get("secret_names").filter(|n| !n.is_null()) else {
         return collection_settings(ws, cx);
     };
     let names: Vec<String> = names
@@ -368,11 +390,35 @@ fn update_collection_settings(
     if let Some(bad) = names.iter().find(|n| n.is_empty()) {
         return Err(format!("{bad:?} isn't a variable name"));
     }
+    // A name some environment keeps in the Keychain stays secret, as the
+    // drawer keeps it: unmarked, its value would show.
+    let collection = ws.state.collection.as_ref().map(|c| c.name.clone());
+    let id = ws.meta(cx).id.clone();
+    let kept: Vec<Value> = ws
+        .meta(cx)
+        .secret_names
+        .iter()
+        .filter(|n| !names.contains(n))
+        .filter_map(|n| {
+            let holders = keychain_holders(
+                &*ws.secret_cache,
+                collection.as_deref().unwrap_or_default(),
+                &id,
+                &ws.environments,
+                n,
+            );
+            (!holders.is_empty()).then(|| {
+                let envs: Vec<String> = holders.iter().map(|e| env_label(e)).collect();
+                json!({"name": n, "reason": format!("in the Keychain for {}", envs.join(", "))})
+            })
+        })
+        .collect();
     // Through the notes, as the drawer marks one: the workspace saves them
     // and every view re-reads its secret marks.
     edit_notes(&ws.notes, cx, |meta| {
         for gone in meta.secret_names.clone() {
-            if !names.contains(&gone) {
+            let keep = kept.iter().any(|k| k["name"] == gone.as_str());
+            if !names.contains(&gone) && !keep {
                 meta.set_secret(&gone, false);
             }
         }
@@ -380,7 +426,11 @@ fn update_collection_settings(
             meta.set_secret(name, true);
         }
     });
-    collection_settings(ws, cx)
+    let mut out = collection_settings(ws, cx)?;
+    if !kept.is_empty() {
+        out["kept_secret"] = Value::Array(kept);
+    }
+    Ok(out)
 }
 
 /// The tools that need the server: Open from Cloud and shared links.
@@ -393,20 +443,21 @@ mod server {
     use crate::ui::open_shared::{Step, sign_in_text};
     use crate::ui::sync::SyncLine;
     use gpui_kit::{AsyncWindowContext, WeakEntity};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     /// How often a waiting tool looks again.
     const POLL: Duration = Duration::from_millis(50);
 
-    /// Polls `check` on the workspace until it answers, at most `limit`: past
-    /// the caller's timeout nobody waits, so the polling stops too.
+    /// Polls `check` on the workspace until it answers, at most until
+    /// `deadline` (the caller's timeout: past it nobody waits, so the
+    /// polling stops too).
     async fn until<T>(
         ws: &WeakEntity<Workspace>,
-        limit: Duration,
+        deadline: Instant,
         cx: &mut AsyncWindowContext,
         mut check: impl FnMut(&mut Workspace, &mut Window, &mut Context<Workspace>) -> Option<T>,
     ) -> Result<T, String> {
-        let deadline = cx.background_executor().now() + limit + POLL * 2;
+        let deadline = deadline + POLL * 2;
         loop {
             if let Some(answer) = ws
                 .update_in(cx, |ws, window, cx| check(ws, window, cx))
@@ -415,7 +466,7 @@ mod server {
                 return Ok(answer);
             }
             if cx.background_executor().now() >= deadline {
-                return Err(format!("Timed out after {}s", limit.as_secs_f64()));
+                return Err("Timed out".into());
             }
             cx.background_executor().timer(POLL).await;
         }
@@ -504,6 +555,7 @@ mod server {
             crate::ui::backend_call(cx, &ws.backend, move |b| b.team_collections(&team_slug));
         let limit = super::super::super::timeout(args);
         ToolOutcome::Wait(cx.spawn_in(window, async move |this, cx| {
+            let deadline = cx.background_executor().now() + limit;
             let rows = match listed.await {
                 Ok(rows) => rows,
                 Err(e) => {
@@ -564,7 +616,7 @@ mod server {
                 Err(_) => return ToolResult::Error(CLOSED.into()),
             }
             // The first sync fills the folder.
-            let line = until(&this, limit, cx, |ws, _, _| {
+            let line = until(&this, deadline, cx, |ws, _, _| {
                 let line = ws.sync_line();
                 let settled = if !ws.sync_on() {
                     true
@@ -631,12 +683,15 @@ mod server {
                 ));
             }
         };
-        // As the dialog's buttons: nothing new while one resolves or adds.
-        if shared_link_busy(ws, cx) {
-            return ToolOutcome::Done(ToolResult::Ok(json!({
-                "busy": true,
-                "message": "A shared link is still opening or being added.",
-            })));
+        // As the dialog's buttons: nothing new while one resolves or adds;
+        // and a dialog the user is filling in isn't replaced.
+        if let Some(view) = ws.open_shared_view() {
+            let message = if view.read(cx).busy() {
+                "A shared link is still opening or being added."
+            } else {
+                "The Open a shared link dialog is open in the studio: finish or close it first."
+            };
+            return ToolOutcome::Done(ToolResult::Ok(json!({"busy": true, "message": message})));
         }
         if let Err(e) = refuse_unsaved(ws) {
             return ToolOutcome::Done(ToolResult::Error(e));
@@ -644,7 +699,24 @@ mod server {
         let view = ws.open_shared(Some(url), window, cx).downgrade();
         let limit = super::super::super::timeout(args);
         ToolOutcome::Wait(cx.spawn_in(window, async move |this, cx| {
-            into_result(add_link(&this, view, values, limit, cx).await)
+            let deadline = cx.background_executor().now() + limit;
+            let added = add_link(&this, view.clone(), values, deadline, cx).await;
+            // A failed call takes its dialog away if it is still the one on
+            // top, unless an Add is still in flight or the link waits for
+            // the user to sign in. (A landed Add closes it itself.)
+            if added.is_err() {
+                let _ = this.update_in(cx, |_, window, cx| {
+                    if let Some(view) = view.upgrade() {
+                        let v = view.read(cx);
+                        let on_top =
+                            v.focus.contains_focused(window, cx) || window.focused(cx).is_none();
+                        if on_top && !v.busy() && v.needs_sign_in().is_none() {
+                            view.update(cx, |v, cx| v.close(cx));
+                        }
+                    }
+                });
+            }
+            into_result(added)
         }))
     }
 
@@ -652,18 +724,23 @@ mod server {
         ws: &WeakEntity<Workspace>,
         view: WeakEntity<crate::ui::open_shared::OpenSharedView>,
         values: Vec<(String, String)>,
-        limit: Duration,
+        deadline: Instant,
         cx: &mut AsyncWindowContext,
     ) -> Result<Value, String> {
         const GONE: &str = "The Open a shared link dialog was closed.";
-        let resolved = until(ws, limit, cx, |_, _, cx| {
+        let resolved = until(ws, deadline, cx, |_, window, cx| {
             let Some(view) = view.upgrade() else {
                 return Some(Resolved::Failed(GONE.into()));
             };
-            let v = view.read(cx);
-            if v.busy() {
+            if view.read(cx).busy() {
                 return None;
             }
+            // Resolved, off the link field: the dialog holds the focus, as a
+            // deep link's review does.
+            if view.read(cx).step() != Step::Paste {
+                view.read(cx).focus.clone().focus(window, cx);
+            }
+            let v = view.read(cx);
             Some(if let Some(e) = v.error() {
                 Resolved::Failed(e.to_string())
             } else if let Some(link) = v.needs_sign_in() {
@@ -744,8 +821,9 @@ mod server {
         }
         // Added (the copy is recorded), or why not.
         let link = shared.link.clone();
-        let root = until(ws, limit, cx, |ws, _, cx| {
-            if let Some(view) = view.upgrade() {
+        let root = until(ws, deadline, cx, |ws, _, cx| {
+            let alive = view.upgrade();
+            if let Some(view) = &alive {
                 let v = view.read(cx);
                 if v.busy() {
                     return None;
@@ -757,7 +835,10 @@ mod server {
             let base = ws.store.base().map(Path::to_path_buf);
             Some(
                 crate::model::shared_copy::already_added(&*ws.backend, base.as_deref(), &link)
-                    .ok_or_else(|| GONE.to_string()),
+                    .ok_or_else(|| match alive {
+                        Some(_) => "Couldn't add the copy.".to_string(),
+                        None => GONE.to_string(),
+                    }),
             )
         })
         .await??;

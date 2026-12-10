@@ -152,6 +152,27 @@ pub struct EnvStatus {
     pub keychain: SharedString,
 }
 
+/// The environments (of `environments`) whose Keychain service for the
+/// collection holds `name`. One that can't be read counts as holding it, so
+/// its secret mark stays.
+pub fn keychain_holders(
+    secrets: &dyn SecretStore,
+    collection: &str,
+    id: &str,
+    environments: &[String],
+    name: &str,
+) -> Vec<String> {
+    environments
+        .iter()
+        .filter(|e| {
+            secrets
+                .try_names(&service_name(collection, e, id))
+                .map_or(true, |n| n.iter().any(|n| n == name))
+        })
+        .cloned()
+        .collect()
+}
+
 /// `6 of 7 variables set · 1 missing`.
 pub fn summary_text(rows: &[EnvRow]) -> String {
     let set = rows
