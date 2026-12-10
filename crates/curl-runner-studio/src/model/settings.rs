@@ -76,8 +76,6 @@ pub struct McpSettings {
     pub allowed_clients: Vec<String>,
 }
 
-// Consumed by the MCP server in later tasks.
-#[allow(dead_code)]
 impl McpSettings {
     /// Whether `client` is always allowed (exact, case-sensitive).
     pub fn allows(&self, client: &str) -> bool {
@@ -92,6 +90,8 @@ impl McpSettings {
     }
 
     /// Drops `client` from the always-allowed list.
+    // The Settings card's Remove calls it (Task 7).
+    #[allow(dead_code)]
     pub fn forget(&mut self, client: &str) {
         self.allowed_clients.retain(|c| c != client);
     }

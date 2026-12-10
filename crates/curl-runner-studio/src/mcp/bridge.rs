@@ -23,6 +23,9 @@ pub enum BridgeError {
     NotInstalled,
     SettingOff,
     TimedOut,
+    // Not reported yet: the bridge exits quietly when the studio closes the
+    // socket first.
+    #[allow(dead_code)]
     Closed,
 }
 

@@ -380,6 +380,7 @@ pub fn run() {
         #[cfg(feature = "server")]
         let dev_store = store.clone();
         let ws_backend = backend.clone();
+        let mcp_base = store.base().map(Path::to_path_buf);
         let (window_handle, workspace) = gpui_kit::open_window(options, cx, |window, cx| {
             cx.new(|cx| {
                 let mut ws = Workspace::new(folder, store, secrets, ws_backend, window, cx);
@@ -572,6 +573,8 @@ pub fn run() {
         })
         .expect("failed to open the studio window");
         open_shared::pump_links(queued, window_handle, workspace.downgrade(), cx);
+        let mcp = workspace.read(cx).settings.mcp.clone();
+        super::mcp::init(workspace.downgrade(), window_handle, mcp_base, &mcp, cx);
         #[cfg(feature = "server")]
         if cfg!(debug_assertions) {
             install_dev_menu(backend, dev_store, window_handle, workspace.downgrade(), cx);

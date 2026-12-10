@@ -16,6 +16,7 @@ mod icons;
 mod import_dialog;
 mod inspector;
 mod inspector_failed;
+mod mcp;
 mod method_stack;
 mod new_dialog;
 mod open_cloud;

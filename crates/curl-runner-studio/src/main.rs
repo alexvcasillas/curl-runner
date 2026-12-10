@@ -10,8 +10,7 @@ mod features;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod model;
 
-// Nothing consumes the MCP layer yet; Task 5 removes the blanket allow.
-#[allow(dead_code)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod mcp;
 
 #[cfg(target_os = "macos")]

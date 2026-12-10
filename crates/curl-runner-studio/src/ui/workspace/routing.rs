@@ -461,6 +461,43 @@ impl Workspace {
         self.sync_chrome(window, cx);
     }
 
+    /// Changes, saves and applies an app setting from outside the Settings
+    /// page (an MCP client's "Always allow"). With the page open it goes
+    /// through the page, so the page shows it too.
+    pub(in crate::ui) fn update_app_settings(
+        &mut self,
+        change: impl FnOnce(&mut Settings),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(view) = self.app_settings.clone() {
+            view.update(cx, |v, cx| v.update_settings(change, window, cx));
+            return;
+        }
+        let before = self.settings.clone();
+        change(&mut self.settings);
+        if self.settings == before {
+            return;
+        }
+        if let Some(base) = self.store.base()
+            && let Err(e) = self.settings.save(base)
+        {
+            notify_error(format!("Couldn't save settings: {e}"), window, cx);
+        }
+        self.settings_changed(&before, window, cx);
+    }
+
+    /// Applies the app settings after they changed from `before`.
+    fn settings_changed(&mut self, before: &Settings, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_editor_settings(window, cx);
+        if self.settings.sync.check != before.sync.check {
+            self.schedule_checks(window, cx);
+        }
+        if self.settings.mcp != before.mcp {
+            crate::ui::mcp::apply_settings(&self.settings.mcp, cx);
+        }
+    }
+
     pub(super) fn on_app_settings_event(
         &mut self,
         view: &Entity<SettingsView>,
@@ -471,12 +508,9 @@ impl Workspace {
         match event {
             AppSettingsEvent::Close => self.hide_app_settings(window, cx),
             AppSettingsEvent::Changed => {
-                let check = self.settings.sync.check;
-                self.settings = view.read(cx).settings().clone();
-                self.apply_editor_settings(window, cx);
-                if self.settings.sync.check != check {
-                    self.schedule_checks(window, cx);
-                }
+                let before =
+                    std::mem::replace(&mut self.settings, view.read(cx).settings().clone());
+                self.settings_changed(&before, window, cx);
             }
             AppSettingsEvent::EditVariable { environment, name } => {
                 let (environment, name) = (environment.clone(), name.clone());
