@@ -40,7 +40,9 @@ pub use no_server::NoServer;
 #[cfg(any(test, feature = "server"))]
 pub use pending::PendingSignIns;
 
+#[cfg(test)]
 use crate::model::collection_meta::CollectionMeta;
+#[cfg(test)]
 use crate::model::environments::is_secret;
 use chrono::{DateTime, NaiveDate, Utc};
 use curl_runner_cloud_client::link::{self, Link, LinkError};
@@ -381,23 +383,8 @@ pub struct SyncDeletion {
     pub base: String,
 }
 
-/// What the server knows of one collection's sync. Anything about this
-/// client's unsent work (changes waiting, offline, conflicts) is the
-/// client's own state, never the server's.
-// Only a server (the mock, for now) makes some of these.
-#[cfg_attr(not(feature = "server"), allow(dead_code))]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SyncStatus {
-    /// Signed out, or the server never got the collection.
-    Off,
-    Synced {
-        at: DateTime<Utc>,
-        /// Synced collections and their files, for this account.
-        collections: usize,
-        requests: usize,
-    },
-}
-
+// The mock's shares (the server's are `TeamShare`).
+#[cfg(any(test, feature = "server"))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Access {
@@ -408,12 +395,15 @@ pub enum Access {
 }
 
 /// The Share board's `Expires` choices.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Expiry {
     Days(u32),
     Never,
 }
 
+// The mock's shares (the server's are `TeamShare`).
+#[cfg(any(test, feature = "server"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Role {
@@ -422,6 +412,8 @@ pub enum Role {
     Editor,
 }
 
+// The mock's shares (the server's are `TeamShare`).
+#[cfg(any(test, feature = "server"))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Person {
@@ -449,6 +441,7 @@ pub struct SharedVar {
     pub locked: bool,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShareSettings {
@@ -461,6 +454,7 @@ pub struct ShareSettings {
 
 /// A change from the Share dialog; `None` leaves a field as it is. Any
 /// update gives the collection a link if it has none.
+#[cfg(test)]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ShareUpdate {
     pub access: Option<Access>,
@@ -648,6 +642,14 @@ pub trait DevControls: Send + Sync {
     /// (tests).
     #[cfg(test)]
     fn recorded(&self) -> Vec<String>;
+    /// Shares `collection` by link, made on first use (tests: the receive
+    /// flow needs a link to open).
+    #[cfg(test)]
+    fn update_share(
+        &self,
+        collection: &CollectionKey,
+        update: ShareUpdate,
+    ) -> BoxFut<'_, ShareSettings>;
     /// `team/slug` exists with one version of `files` (tests).
     #[cfg(test)]
     fn seed_published(
@@ -712,15 +714,8 @@ pub trait Backend: Send + Sync {
     fn accounts(&self) -> Vec<(String, Account)> {
         Vec::new()
     }
-    /// Whether this backend syncs team collections at all ([`Backend::sync`]
-    /// works). The real server's answers `false` until its team side ships
-    /// (plan 3b): the studio then keeps collections local, without a sync
-    /// call or a toast.
-    fn team_sync(&self) -> bool {
-        true
-    }
     /// Whether this backend publishes folders (the Publish foot and
-    /// dialog). The real server does; the mock only in its publishing mode.
+    /// dialog). The real server and the mock do.
     fn publishes(&self) -> bool {
         false
     }
@@ -804,7 +799,6 @@ pub trait Backend: Send + Sync {
     fn dashboard_url(&self) -> BoxFut<'_, String> {
         Box::pin(async { Err(BackendError::Unavailable) })
     }
-    fn sync_status(&self, collection: &CollectionKey) -> SyncStatus;
     /// Reconciles `local` (each with its `base`) and `deleted` with the
     /// server's copy, file by file:
     /// - server copy is the base (or missing): the local change is pushed,
@@ -823,15 +817,6 @@ pub trait Backend: Send + Sync {
         local: &[SyncFile],
         deleted: &[SyncDeletion],
     ) -> BoxFut<'_, SyncReport>;
-    fn share_settings(&self, collection: &CollectionKey) -> BoxFut<'_, ShareSettings>;
-    fn update_share(
-        &self,
-        collection: &CollectionKey,
-        update: ShareUpdate,
-    ) -> BoxFut<'_, ShareSettings>;
-    /// Gives the collection a link first if it has none.
-    fn invite(&self, collection: &CollectionKey, email: &str) -> BoxFut<'_, Person>;
-    fn remove_person(&self, collection: &CollectionKey, email: &str) -> BoxFut<'_, ()>;
     /// What `link` opens, sending the session for `link.server` when there
     /// is one. A restricted collection without one is `SignedOut`.
     fn resolve_link(&self, link: &ShareLink) -> BoxFut<'_, SharedCollection>;
@@ -857,23 +842,12 @@ pub trait Backend: Send + Sync {
 /// requests use plus every name `meta` describes, sorted, required first.
 /// A default is the Default environment's `.env` value, only for a
 /// non-secret name in `share_default`. Reads no Keychain, by design.
+#[cfg(test)]
 pub fn shared_vars(root: &Path, meta: &CollectionMeta, share_default: &[String]) -> Vec<SharedVar> {
     shared_vars_with(root, meta, |name| share_default.iter().any(|n| n == name))
 }
 
-/// What the Share dialog lists: [`shared_vars`] as if every non-secret
-/// name shared its default, so a variable with a `.env` value can offer
-/// `Share default` and show what it would send. Never a payload.
-pub fn share_candidates(root: &Path, meta: &CollectionMeta) -> Vec<SharedVar> {
-    shared_vars_with(root, meta, |_| true)
-}
-
-/// The variables to share, with what [`CollectionMeta::share_defaults`]
-/// ticks: the one Share and sync payload builder.
-pub fn share_payload(root: &Path, meta: &CollectionMeta) -> Vec<SharedVar> {
-    shared_vars(root, meta, &meta.share_defaults())
-}
-
+#[cfg(test)]
 fn shared_vars_with(
     root: &Path,
     meta: &CollectionMeta,
@@ -1014,12 +988,6 @@ pub fn test_backend() -> std::sync::Arc<dyn Backend> {
     std::sync::Arc::new(MockBackend::open(None, std::time::Duration::ZERO))
 }
 
-/// The mock as the real server behaves today: folders publish (tests).
-#[cfg(all(test, feature = "server"))]
-pub fn publishing_test_backend() -> std::sync::Arc<dyn Backend> {
-    std::sync::Arc::new(MockBackend::open(None, std::time::Duration::ZERO).publishing())
-}
-
 /// Test doubles around the mock.
 #[cfg(test)]
 pub mod testing {
@@ -1064,7 +1032,7 @@ pub mod testing {
     #[cfg_attr(not(feature = "server"), allow(dead_code))]
     pub fn server_files(b: &dyn Backend, key: &CollectionKey) -> Vec<SyncFile> {
         use futures::executor::block_on;
-        let url = block_on(b.update_share(key, ShareUpdate::default()))
+        let url = block_on(b.dev().unwrap().update_share(key, ShareUpdate::default()))
             .unwrap()
             .link
             .unwrap();
@@ -1081,8 +1049,6 @@ pub mod testing {
     pub struct Spy {
         pub inner: Arc<dyn Backend>,
         pub sent: Mutex<Vec<SyncFile>>,
-        /// `share_settings` fails as offline while set.
-        pub fail_share_settings: std::sync::atomic::AtomicBool,
         /// When set, `sign_in_url` (still started on the inner backend)
         /// answers with this page plus the sign-in's `state`, as a real
         /// server does.
@@ -1102,7 +1068,6 @@ pub mod testing {
             Spy {
                 inner,
                 sent: Mutex::default(),
-                fail_share_settings: Default::default(),
                 browser_url: Mutex::default(),
                 newer: Mutex::default(),
                 checks: Default::default(),
@@ -1155,9 +1120,6 @@ pub mod testing {
         }
         fn accounts(&self) -> Vec<(String, Account)> {
             self.inner.accounts()
-        }
-        fn team_sync(&self) -> bool {
-            self.inner.team_sync()
         }
         fn create_collection(&self, team: &str, slug: &str, name: &str) -> BoxFut<'_, ()> {
             self.inner.create_collection(team, slug, name)
@@ -1215,9 +1177,6 @@ pub mod testing {
         fn remove_share_entry(&self, team: &str, slug: &str, entry: &str) -> BoxFut<'_, ()> {
             self.inner.remove_share_entry(team, slug, entry)
         }
-        fn sync_status(&self, collection: &CollectionKey) -> SyncStatus {
-            self.inner.sync_status(collection)
-        }
         fn sync(
             &self,
             collection: &CollectionKey,
@@ -1226,28 +1185,6 @@ pub mod testing {
         ) -> BoxFut<'_, SyncReport> {
             self.sent.lock().unwrap().extend(local.iter().cloned());
             self.inner.sync(collection, local, deleted)
-        }
-        fn share_settings(&self, collection: &CollectionKey) -> BoxFut<'_, ShareSettings> {
-            if self
-                .fail_share_settings
-                .load(std::sync::atomic::Ordering::SeqCst)
-            {
-                return Box::pin(async { Err(BackendError::Offline) });
-            }
-            self.inner.share_settings(collection)
-        }
-        fn update_share(
-            &self,
-            collection: &CollectionKey,
-            update: ShareUpdate,
-        ) -> BoxFut<'_, ShareSettings> {
-            self.inner.update_share(collection, update)
-        }
-        fn invite(&self, collection: &CollectionKey, email: &str) -> BoxFut<'_, Person> {
-            self.inner.invite(collection, email)
-        }
-        fn remove_person(&self, collection: &CollectionKey, email: &str) -> BoxFut<'_, ()> {
-            self.inner.remove_person(collection, email)
         }
         fn resolve_link(&self, link: &ShareLink) -> BoxFut<'_, SharedCollection> {
             self.inner.resolve_link(link)
@@ -1466,49 +1403,6 @@ mod tests {
         assert_eq!(scan.unreadable, [PathBuf::from("latin1.yaml")]);
         let gone = scan_sync_files(&root.join("missing"));
         assert!(!gone.root_ok && gone.files.is_empty());
-    }
-
-    #[test]
-    fn payload_shares_only_ticked_non_secret_defaults() {
-        use crate::model::collection_meta::VarMeta;
-        let d = tempfile::tempdir().unwrap();
-        let root = d.path();
-        std::fs::write(
-            root.join("a.yaml"),
-            "request:\n  url: ${BASE_URL}/a?acct=${ACCOUNT_ID}\n  headers:\n    Authorization: ${API_TOKEN}\n",
-        )
-        .unwrap();
-        std::fs::write(
-            root.join(".env"),
-            "BASE_URL=https://api.example.com\nACCOUNT_ID=acct-1\nAPI_TOKEN=sk-plain\n",
-        )
-        .unwrap();
-        let mut meta = CollectionMeta::default();
-        meta.set_secret("API_TOKEN", true);
-        for name in ["BASE_URL", "API_TOKEN"] {
-            meta.vars.insert(
-                name.into(),
-                VarMeta {
-                    share_default: true,
-                    ..VarMeta::default()
-                },
-            );
-        }
-        let by_name = |vars: Vec<SharedVar>| {
-            vars.into_iter()
-                .map(|v| (v.name, v.default))
-                .collect::<std::collections::BTreeMap<_, _>>()
-        };
-        let payload = by_name(share_payload(root, &meta));
-        assert_eq!(
-            payload["BASE_URL"].as_deref(),
-            Some("https://api.example.com")
-        );
-        assert_eq!(payload["ACCOUNT_ID"], None, "not ticked");
-        assert_eq!(payload["API_TOKEN"], None, "a secret, ticked or not");
-        let offered = by_name(share_candidates(root, &meta));
-        assert_eq!(offered["ACCOUNT_ID"].as_deref(), Some("acct-1"));
-        assert_eq!(offered["API_TOKEN"], None);
     }
 
     #[test]

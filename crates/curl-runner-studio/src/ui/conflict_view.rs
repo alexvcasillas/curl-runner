@@ -1192,6 +1192,7 @@ mod tests {
             .unwrap()
         });
         cx.run_until_parked();
+        super::super::sync::link_cloud(cx, window, &ws, &backend);
         let s = Studio {
             dir,
             _state: state,

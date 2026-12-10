@@ -3,7 +3,7 @@ use super::{
     PublishStatus, Workspace, changes_line, load_cloud_config, local_hash, problem_rows,
     problems_title, suggest_slug,
 };
-use crate::model::backend::{Backend, publishing_test_backend, test_backend, testing};
+use crate::model::backend::{Backend, test_backend, testing};
 use crate::ui::state::{Connection, StateStore};
 use crate::ui::workspace::test_secrets;
 use curl_runner_cloud_proto::{BundleFile, FileChanges};
@@ -37,7 +37,7 @@ fn plain_folder(files: &[(&str, &str)]) -> tempfile::TempDir {
 }
 
 fn mock() -> Arc<dyn Backend> {
-    publishing_test_backend()
+    test_backend()
 }
 
 fn open(
@@ -317,14 +317,6 @@ fn signed_out_and_offline_feet(cx: &mut TestAppContext) {
     testing::sign_in(&*backend);
     let (_, ws, _s) = open(cx, dir.path(), backend, Connection::Offline);
     assert_eq!(foot(cx, &ws), "Working offline");
-}
-
-#[gpui_kit::test]
-fn the_old_sync_mock_keeps_its_foot(cx: &mut TestAppContext) {
-    let dir = folder(&[("a.yaml", REQUEST)]);
-    let backend = test_backend();
-    let (_, ws, _s) = open(cx, dir.path(), backend, Connection::Online);
-    assert!(!ws.read_with(cx, |ws, _| ws.publish_applies()));
 }
 
 #[test]

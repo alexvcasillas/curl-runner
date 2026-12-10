@@ -731,14 +731,7 @@ impl Workspace {
                 .text_color(color("text-primary"))
                 .cursor_pointer()
                 .hover(|s| s.bg(color("surface-100")))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    // A team collection shares from its Cloud settings.
-                    if this.cloud_synced() {
-                        this.open_team_share(window, cx);
-                    } else {
-                        this.open_share(window, cx);
-                    }
-                }))
+                .on_click(cx.listener(|this, _, window, cx| this.open_team_share(window, cx)))
         };
         let resolve = matches!(line, SyncLine::Conflicts(_)).then(|| {
             div()

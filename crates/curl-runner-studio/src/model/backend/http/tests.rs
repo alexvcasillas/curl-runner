@@ -393,12 +393,6 @@ fn team_side_calls_are_unavailable_until_3b() {
     };
     let un = |e: BackendError| assert_eq!(e, BackendError::Unavailable);
     un(block_on(b.sync(&key, &[], &[])).unwrap_err());
-    un(block_on(b.share_settings(&key)).unwrap_err());
-    un(block_on(b.update_share(&key, ShareUpdate::default())).unwrap_err());
-    un(block_on(b.invite(&key, "a@b.c")).unwrap_err());
-    un(block_on(b.remove_person(&key, "a@b.c")).unwrap_err());
-    assert_eq!(b.sync_status(&key), SyncStatus::Off);
-    assert!(!b.team_sync());
     assert!(b.dev().is_none());
 }
 

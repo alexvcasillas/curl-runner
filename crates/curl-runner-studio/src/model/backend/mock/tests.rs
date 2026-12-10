@@ -100,13 +100,10 @@ fn offline_fails_every_call_with_offline() {
     assert_eq!(block_on(b.test_connection(&Server::Cloud)).map(|_| ()), off);
     assert_eq!(block_on(b.sign_in_url(&Server::Cloud)).map(|_| ()), off);
     assert_eq!(block_on(b.sync(&k, &[], &[])).map(|_| ()), off);
-    assert_eq!(block_on(b.share_settings(&k)).map(|_| ()), off);
     assert_eq!(
         block_on(b.update_share(&k, ShareUpdate::default())).map(|_| ()),
         off
     );
-    assert_eq!(block_on(b.invite(&k, "maria@example.com")).map(|_| ()), off);
-    assert_eq!(block_on(b.remove_person(&k, "maria@example.com")), off);
     assert_eq!(block_on(b.resolve_link(&link)).map(|_| ()), off);
     assert_eq!(block_on(b.fetch_shared(&link)).map(|_| ()), off);
     assert_eq!(
@@ -164,15 +161,10 @@ fn zero_latency_is_ready_on_first_poll() {
 }
 
 #[test]
-fn share_link_round_trip_and_invite() {
+fn share_link_round_trip() {
     let d = tempfile::tempdir().unwrap();
     let b = signed_in_mock(d.path());
     let k = key();
-    let fresh = block_on(b.share_settings(&k)).unwrap();
-    assert_eq!(fresh.link, None);
-    assert_eq!(fresh.people.len(), 1);
-    assert_eq!(fresh.people[0].role, Role::Owner);
-
     let shared = block_on(b.update_share(&k, ShareUpdate::default())).unwrap();
     let url = shared.link.clone().expect("a link");
     assert!(
@@ -191,31 +183,6 @@ fn share_link_round_trip_and_invite() {
     assert_eq!(resolved.owner_org, "Acme");
     assert_eq!(resolved.link, link);
     assert_eq!(resolved.access, LinkAccess::Public);
-
-    let person = block_on(b.invite(&k, " maria@example.com ")).unwrap();
-    assert_eq!(person.name, "Maria");
-    assert_eq!(person.email, "maria@example.com");
-    assert_eq!((person.role, person.invited), (Role::Viewer, true));
-    assert!(matches!(
-        block_on(b.invite(&k, "maria@example.com")),
-        Err(BackendError::Invalid(_))
-    ));
-    assert!(matches!(
-        block_on(b.invite(&k, "not an email")),
-        Err(BackendError::Invalid(_))
-    ));
-    let people = block_on(b.share_settings(&k)).unwrap().people;
-    assert_eq!(people.len(), 2);
-
-    block_on(b.remove_person(&k, "maria@example.com")).unwrap();
-    assert_eq!(
-        block_on(b.remove_person(&k, "maria@example.com")),
-        Err(BackendError::NotFound)
-    );
-    assert!(matches!(
-        block_on(b.remove_person(&k, "jamie@acme.dev")),
-        Err(BackendError::Invalid(_))
-    ));
 
     // Access, expiry and a new token.
     let update = ShareUpdate {
@@ -240,14 +207,13 @@ fn signed_out_share_and_sync_say_signed_out() {
     let b = MockBackend::open(None, Duration::ZERO);
     let k = key();
     assert_eq!(
-        block_on(b.share_settings(&k)).map(|_| ()),
+        block_on(b.update_share(&k, ShareUpdate::default())).map(|_| ()),
         Err(BackendError::SignedOut)
     );
     assert_eq!(
         block_on(b.sync(&k, &[], &[])).map(|_| ()),
         Err(BackendError::SignedOut)
     );
-    assert_eq!(b.sync_status(&k), SyncStatus::Off);
 }
 
 #[test]
@@ -346,7 +312,6 @@ fn sync_pushes_and_reports_pending_counts() {
     let d = tempfile::tempdir().unwrap();
     let b = signed_in_mock(d.path());
     let k = key();
-    assert_eq!(b.sync_status(&k), SyncStatus::Off, "never synced");
     let mut local = files(&[
         ("charges/create.yaml", "request:\n  url: a\n"),
         ("charges/list.yaml", "request:\n  url: b\n"),
@@ -355,15 +320,6 @@ fn sync_pushes_and_reports_pending_counts() {
     let report = block_on(b.sync(&k, &local, &[])).unwrap();
     assert_eq!(report.pushed, 3);
     assert!(report.pulled.is_empty() && report.conflicts.is_empty());
-    let SyncStatus::Synced {
-        collections,
-        requests,
-        ..
-    } = b.sync_status(&k)
-    else {
-        panic!("{:?}", b.sync_status(&k));
-    };
-    assert_eq!((collections, requests), (1, 3));
     assert_eq!(
         block_on(b.sync(&k, &local, &[])).unwrap().pushed,
         0,
@@ -382,16 +338,8 @@ fn sync_pushes_and_reports_pending_counts() {
         block_on(b.sync(&k, &local, &[])).map(|_| ()),
         Err(BackendError::Offline)
     );
-    assert!(matches!(
-        b.sync_status(&k),
-        SyncStatus::Synced { requests: 3, .. }
-    ));
     dev(&b).set_offline(false);
     assert_eq!(block_on(b.sync(&k, &local, &[])).unwrap().pushed, 2);
-    assert!(matches!(b.sync_status(&k), SyncStatus::Synced { .. }));
-
-    testing::sign_out(&b);
-    assert_eq!(b.sync_status(&k), SyncStatus::Off);
 }
 
 fn received(link: &ShareLink, version: u32) -> ReceivedShare {
@@ -527,7 +475,6 @@ fn conflict_next_sync_returns_one_conflict_with_sam_as_author() {
     let ago = Utc::now() - c.server_at;
     assert_eq!(ago.num_minutes(), 60);
     assert_eq!(report.pushed, 2, "the others still push");
-    assert!(matches!(b.sync_status(&k), SyncStatus::Synced { .. }));
     assert!(!dev(&b).toggles().conflict_next_sync, "one shot");
 
     // Unresolved, the next sync reports it again and keeps theirs.
@@ -546,7 +493,6 @@ fn conflict_next_sync_returns_one_conflict_with_sam_as_author() {
     local[0].base = base("x: 4\n");
     let again = block_on(b.sync(&k, &local, &[])).unwrap();
     assert_eq!((again.pushed, again.conflicts.len()), (1, 0));
-    assert!(matches!(b.sync_status(&k), SyncStatus::Synced { .. }));
 }
 
 #[test]
@@ -744,8 +690,6 @@ fn no_secret_reaches_backend() {
         ..Default::default()
     };
     let settings = block_on(b.update_share(&k, update)).unwrap();
-    block_on(b.share_settings(&k)).unwrap();
-    block_on(b.invite(&k, "maria@example.com")).unwrap();
     let local = sync_files(&root);
     assert_eq!(local.len(), 1);
     block_on(b.sync(&k, &local, &[])).unwrap();
@@ -1151,10 +1095,9 @@ fn bundle(text: &str) -> PublishRequest {
 }
 
 #[test]
-fn publishing_mode_publishes_instead_of_syncing() {
-    let b = MockBackend::open(None, Duration::ZERO).publishing();
-    assert!(b.publishes() && !b.team_sync());
-    assert!(!MockBackend::open(None, Duration::ZERO).publishes());
+fn the_mock_publishes_like_the_server() {
+    let b = MockBackend::open(None, Duration::ZERO);
+    assert!(b.publishes());
     assert_eq!(
         block_on(b.publish("acme", "pay", bundle("x"))).unwrap_err(),
         BackendError::SignedOut
@@ -1184,7 +1127,7 @@ fn publishing_mode_publishes_instead_of_syncing() {
 
 #[test]
 fn publishing_refusals() {
-    let b = MockBackend::open(None, Duration::ZERO).publishing();
+    let b = MockBackend::open(None, Duration::ZERO);
     testing::sign_in(&b);
     assert!(matches!(
         block_on(b.publish("globex", "pay", bundle("x"))),
@@ -1211,7 +1154,7 @@ fn publishing_refusals() {
 
 #[test]
 fn team_sharing_follows_the_server() {
-    let b = MockBackend::open(None, Duration::ZERO).publishing();
+    let b = MockBackend::open(None, Duration::ZERO);
     testing::sign_in(&b);
     assert_eq!(
         block_on(b.team_share("acme", "pay")).unwrap_err(),
@@ -1263,7 +1206,7 @@ fn team_sharing_follows_the_server() {
 
 #[test]
 fn restricted_needs_the_team_plan() {
-    let b = MockBackend::open(None, Duration::ZERO).publishing();
+    let b = MockBackend::open(None, Duration::ZERO);
     testing::sign_in(&b);
     block_on(b.publish("acme", "pay", bundle("x"))).unwrap();
     // Jamie's Acme is on Team; a team he isn't in reads as Free.

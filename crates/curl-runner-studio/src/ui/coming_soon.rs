@@ -233,7 +233,7 @@ mod tests {
     fn share_button_is_disabled_and_explains(cx: &mut TestAppContext) {
         let dir = collection();
         let backend = signed_in();
-        let (window, ws) = open(
+        let (window, _) = open(
             cx,
             Some(dir.path().to_path_buf()),
             StateStore::none(),
@@ -246,7 +246,6 @@ mod tests {
         .unwrap();
         cx.run_until_parked();
         assert!(!dialog_open(cx, window));
-        assert!(ws.read_with(cx, |ws, _| ws.share_view().is_none()));
         assert!(calls(&backend, "share").is_empty());
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);

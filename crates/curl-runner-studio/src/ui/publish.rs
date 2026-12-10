@@ -1088,6 +1088,9 @@ enum Refreshed {
     Line(PublishLine),
     /// Syncs from the studio, at this version (`None` before the first).
     Synced(Option<curl_runner_cloud_proto::VersionSummary>),
+    /// Offline, and this folder synced from the studio before: it still
+    /// does, its version unknown until the server answers.
+    SyncedOffline,
     Remote(Option<u32>, PublishLine),
 }
 
@@ -1168,12 +1171,30 @@ impl Workspace {
             b.remote_collection(&team, &slug)
         });
         let backend = self.backend.clone();
+        // Where this folder's last sync is kept, for an offline open.
+        let synced_before = self
+            .sync_base_id(cx)
+            .zip(self.store.base().map(std::path::Path::to_path_buf));
         self.publish.refresh = Some(cx.spawn_in(window, async move |this, cx| {
             if delay {
                 cx.background_executor().timer(RECHECK_DELAY).await;
             }
             let result = match remote.await {
                 Err(BackendError::SignedOut) => Refreshed::Line(PublishLine::SignIn),
+                Err(BackendError::Offline)
+                    if cx
+                        .background_executor()
+                        .spawn(async move {
+                            synced_before.is_some_and(|(id, base)| {
+                                !crate::model::sync_base::load(Some(&base), &id)
+                                    .files
+                                    .is_empty()
+                            })
+                        })
+                        .await =>
+                {
+                    Refreshed::SyncedOffline
+                }
                 Err(e) => Refreshed::Line(PublishLine::Unchecked(e.to_string())),
                 Ok(None) => Refreshed::Remote(None, PublishLine::NotPublished),
                 Ok(Some(c)) if c.source == CollectionSource::Cloud => Refreshed::Synced(c.current),
@@ -1230,6 +1251,7 @@ impl Workspace {
                         this.publish.current = v.as_ref().map(|v| v.number);
                         this.publish.latest = v;
                     }
+                    Refreshed::SyncedOffline => this.publish.line = Some(PublishLine::Studio),
                     Refreshed::Remote(n, l) => {
                         this.publish.current = n;
                         this.publish.line = Some(l);

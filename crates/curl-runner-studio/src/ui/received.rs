@@ -1868,10 +1868,15 @@ mod gpui_tests {
         };
         let v1 = "request:\n  url: https://pay/rates\n";
         block_on(inner.sync(&owner, &[SyncFile::new("rates.yaml", v1)], &[])).unwrap();
-        let payments = block_on(inner.update_share(&owner, ShareUpdate::default()))
-            .unwrap()
-            .link
-            .unwrap();
+        let payments = block_on(
+            inner
+                .dev()
+                .unwrap()
+                .update_share(&owner, ShareUpdate::default()),
+        )
+        .unwrap()
+        .link
+        .unwrap();
         let s = added(
             cx,
             inner.clone(),
@@ -2697,7 +2702,7 @@ mod gpui_tests {
                 variables: Some(vars),
                 ..ShareUpdate::default()
             };
-            block_on(inner.update_share(&owner, update)).unwrap()
+            block_on(inner.dev().unwrap().update_share(&owner, update)).unwrap()
         };
         let link = share(vars("eur", false)).link.unwrap();
         let s = added(cx, inner.clone(), &link, &[], "shared/acme-payments-api");

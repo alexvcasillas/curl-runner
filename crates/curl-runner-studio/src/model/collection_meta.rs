@@ -100,15 +100,6 @@ impl CollectionMeta {
         }
     }
 
-    /// The names whose Default value is shared, secrets left out.
-    pub fn share_defaults(&self) -> Vec<String> {
-        self.vars
-            .iter()
-            .filter(|(name, v)| v.share_default && !is_secret(name, &self.secret_names))
-            .map(|(name, _)| name.clone())
-            .collect()
-    }
-
     /// A received copy's default for `name`: `(org, value, locked)`.
     /// Never a secret's.
     fn received_default(&self, name: &str) -> Option<(&str, &str, bool)> {
@@ -291,7 +282,6 @@ mod tests {
                 },
             );
         }
-        assert_eq!(meta.share_defaults(), ["BASE_URL"], "never a secret");
         meta.read_only_from = Some("Acme".into());
         meta.received_vars = vec![
             SharedVar {

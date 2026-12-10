@@ -1,6 +1,5 @@
 //! App setup: theme and fonts, the action and keymap table, the window.
 
-use super::collection_settings::Page;
 use super::open_shared;
 use super::palette;
 use super::settings_view::AppPage;
@@ -509,7 +508,6 @@ pub fn run() {
                                         v.update(cx, |v, cx| {
                                             v.set_page(
                                                 super::collection_settings::Page::General,
-                                                window,
                                                 cx,
                                             )
                                         });
@@ -561,20 +559,6 @@ pub fn run() {
                             })
                             .detach();
                         }
-                        "share" if server => {
-                            ws.open_share(window, cx);
-                            let fill = dev_string("CURL_RUNNER_STUDIO_FILL");
-                            if let (Some(view), Some(fill)) = (ws.share_view(), fill) {
-                                let emails = fill.split(',').map(String::from).collect();
-                                view.update(cx, |v, cx| v.dev_invite(emails, cx));
-                            }
-                        }
-                        "sharing" if server => {
-                            ws.open_settings(window, cx);
-                            if let Some(view) = &ws.settings_view {
-                                view.update(cx, |v, cx| v.set_page(Page::Sharing, window, cx));
-                            }
-                        }
                         "export" => {
                             if let Some(view) = &ws.run_view {
                                 view.update(cx, |v, cx| v.open_export_menu(cx));
@@ -615,12 +599,9 @@ pub fn app_backend(base: Option<&Path>, mock_env: Option<&str>) -> Arc<dyn Backe
         use crate::model::backend::{MOCK_LATENCY, MockBackend, http::HttpBackend};
         use crate::model::sessions::KeychainSessions;
         // The mock is a development aid: a release build ignores the switch.
-        if cfg!(debug_assertions) && mock_env == Some("1") {
+        // `publish` is the old name of the same mock, kept as an alias.
+        if cfg!(debug_assertions) && matches!(mock_env, Some("1" | "publish")) {
             return Arc::new(MockBackend::open(base, MOCK_LATENCY));
-        }
-        // The mock as the real server is today: folders publish.
-        if cfg!(debug_assertions) && mock_env == Some("publish") {
-            return Arc::new(MockBackend::open(base, MOCK_LATENCY).publishing());
         }
         let sessions = Arc::new(KeychainSessions::new(KeychainSecrets, base));
         Arc::new(HttpBackend::open(base, sessions))
@@ -747,9 +728,7 @@ fn toggle_dev(backend: &Arc<dyn Backend>, flip: fn(&dyn DevControls), cx: &mut A
 /// `appearance`, `accounts`, `shortcuts` or `updates`), `tour` the
 /// walkthrough's first step (`tour-run`: created, on step 2;
 /// `tour-result`: run, on step 3), on the home folder and URL in
-/// `CURL_RUNNER_STUDIO_FILL` (`home|url`, each optional), `share` the Share
-/// dialog (inviting the comma-separated addresses in
-/// `CURL_RUNNER_STUDIO_FILL`), `sharing` the collection's Sharing page
+/// `CURL_RUNNER_STUDIO_FILL` (`home|url`, each optional)
 /// and `signin` the
 /// sign-in screen (with a server URL in `CURL_RUNNER_STUDIO_FILL`: the
 /// Self-hosted card on it, tested; `CURL_RUNNER_STUDIO_SUBMIT=1` then

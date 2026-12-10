@@ -19,8 +19,8 @@ use super::backend_call;
 use super::color;
 use super::workspace::Workspace;
 use crate::model::backend::{
-    BackendError, Conflict, SyncDeletion, SyncFile, SyncReport, SyncScan, SyncStatus,
-    is_current_hash, legacy_hash, scan_sync_files,
+    BackendError, Conflict, SyncDeletion, SyncFile, SyncReport, SyncScan, is_current_hash,
+    legacy_hash, scan_sync_files,
 };
 use crate::model::history::relative_time;
 use crate::model::shared_copy::{resolves_inside, writable};
@@ -69,11 +69,6 @@ pub(super) struct SyncState {
     at: Option<DateTime<Utc>>,
     /// Files the last sync found changed on both sides (Task 7 resolves).
     pub(super) conflicts: Vec<Conflict>,
-    /// People with access, when the collection has a share link.
-    pub(super) people: Option<usize>,
-    /// `people` came from the server (a fetch got through); else the next
-    /// successful sync fetches it.
-    share_known: bool,
     /// Writes the base, one at a time; outlives a collection switch.
     saver: BaseSaver,
     debounce: Option<Task<()>>,
@@ -82,7 +77,6 @@ pub(super) struct SyncState {
     checks: Option<Task<()>>,
     scan: Option<Task<()>>,
     task: Option<Task<()>>,
-    share: Option<Task<()>>,
     tick: Option<Task<()>>,
 }
 
@@ -438,7 +432,7 @@ impl Workspace {
             SyncLine::LocalOnly
         } else if self.unlinked() {
             SyncLine::NotLinked
-        } else if self.pull_only() || !(self.backend.team_sync() || self.cloud_synced()) {
+        } else if self.pull_only() || !self.cloud_synced() {
             // A received copy takes updates, it doesn't sync; nor does
             // anything on a server without the team side yet.
             SyncLine::LocalOnly
@@ -461,18 +455,15 @@ impl Workspace {
 
     /// Starts over for the open collection (opened, signed in or out, the
     /// server changed): the persisted base and conflicts, the server's last
-    /// sync time, the share's people, the waiting count and, with "Sync
+    /// sync time, the waiting count and, with "Sync
     /// automatically", a sync (which also rebuilds conflicts).
     /// Without the server, nothing: no base, no share, no timers.
     pub(super) fn start_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !crate::features::SERVER {
             return;
         }
-        // The share belongs to the collection and account it was made for.
-        self.drop_share(window, cx);
         // Which received copies the server (still) records.
         self.refresh_received_all();
-        self.variables_resend = None;
         // The publish foot belongs to the folder and account too.
         self.publish = Default::default();
         self.refresh_publish(false, window, cx);
@@ -498,10 +489,6 @@ impl Workspace {
         let id = self.sync_base_id(cx).unwrap_or_else(|| key.id.clone());
         self.sync.base = sync_base::load(self.store.base(), &id);
         self.sync.conflicts = self.sync.base.conflicts.clone();
-        if let SyncStatus::Synced { at, .. } = self.backend.sync_status(&key) {
-            self.sync.at = Some(at);
-        }
-        self.refresh_share(window, cx);
         self.sync.tick = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(RELATIVE_TICK).await;
@@ -587,37 +574,16 @@ impl Workspace {
         self.run_sync(window, cx);
     }
 
-    /// Re-reads the share's people (the title bar's `Shared · N`): on open
-    /// and after the Share dialog changes it.
-    pub(super) fn refresh_share(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(key) = self.collection_key(cx).filter(|_| self.sync_on()) else {
-            return;
-        };
-        let call = backend_call(cx, &self.backend, move |b| b.share_settings(&key));
-        self.sync.share = Some(cx.spawn_in(window, async move |this, cx| {
-            // Offline or signed out keeps what is shown.
-            if let Ok(settings) = call.await {
-                this.update(cx, |this, cx| {
-                    this.sync.people = settings.link.map(|_| settings.people.len());
-                    this.sync.share_known = true;
-                    cx.notify();
-                })
-                .ok();
-            }
-        }));
-    }
-
-    /// Why Share is disabled, as its tooltip: a server without the team
-    /// side yet ([`Backend::team_sync`]) can't share; signed out, sign in
-    /// first; signed in but offline (chosen, or the server can't be
-    /// reached), go online first.
-    ///
-    /// [`Backend::team_sync`]: crate::model::backend::Backend::team_sync
+    /// Why Share is disabled, as its tooltip: only a collection that syncs
+    /// from the studio shares from here; signed out, sign in first; signed
+    /// in but offline (chosen, or the server can't be reached), go online
+    /// first.
     pub(super) fn share_blocked(&self, cx: &App) -> Option<&'static str> {
-        if !self.backend.team_sync() && !self.cloud_synced() {
-            Some(SHARE_SOON)
-        } else if self.backend.account().is_none() {
+        // Signed out, the folder's source can't be read: ask for that first.
+        if self.backend.account().is_none() {
             Some("Sign in to share")
+        } else if !self.cloud_synced() {
+            Some(SHARE_SOON)
         } else if self.meta(cx).read_only_from.is_some() {
             Some("Shared with you: only the owner shares it")
         } else if !self.sync_on() || self.sync.offline {
@@ -627,12 +593,10 @@ impl Workspace {
         }
     }
 
-    /// The open collection syncs both ways: not a received copy, and the
-    /// backend has the team side ([`Backend::team_sync`]).
-    ///
-    /// [`Backend::team_sync`]: crate::model::backend::Backend::team_sync
+    /// The open collection syncs both ways: not a received copy, and its
+    /// source on the server is the studio.
     fn two_way(&self) -> bool {
-        self.sync_on() && !self.pull_only() && (self.backend.team_sync() || self.cloud_synced())
+        self.sync_on() && !self.pull_only() && self.cloud_synced()
     }
 
     /// The open collection is a received copy: it takes updates, never
@@ -856,12 +820,6 @@ impl Workspace {
                 self.sync.at = Some(Utc::now());
                 self.sync.offline = false;
                 self.sync.poll = None;
-                if !self.sync.share_known {
-                    self.refresh_share(window, cx);
-                }
-                // A shared collection sends its variables again (a synced
-                // file may use new ones).
-                self.variables_changed(window, cx);
                 let touched: Vec<PathBuf> = applied
                     .written
                     .into_iter()
@@ -1007,47 +965,30 @@ mod tests {
 
     #[test]
     fn settings_card_takes_unsent_work_from_the_client() {
-        use crate::model::backend::SyncStatus;
         use crate::ui::settings_view::sync_line;
         let now = Utc::now();
-        let server = SyncStatus::Synced {
-            at: now,
-            collections: 2,
-            requests: 5,
-        };
-        let card = |line: SyncLine, server: &SyncStatus| sync_line(&line, server, now);
+        let card = |line: SyncLine| sync_line(&line, now);
         assert_eq!(
-            card(SyncLine::Synced(now), &server),
-            (
-                "success",
-                "Synced just now · 2 collections · 5 requests".into()
-            )
-        );
-        assert_eq!(
-            card(SyncLine::Synced(now), &SyncStatus::Off),
+            card(SyncLine::Synced(now)),
             ("success", "Synced just now".into())
         );
-        // Whatever the server says, waiting, offline and conflicts are ours.
         assert_eq!(
-            card(SyncLine::Waiting(2), &server),
+            card(SyncLine::Waiting(2)),
             ("warning", "2 changes waiting to sync".into())
         );
         assert_eq!(
-            card(SyncLine::Offline(1), &server).1,
+            card(SyncLine::Offline(1)).1,
             "Offline · 1 change waiting to sync"
         );
         assert_eq!(
-            card(SyncLine::Conflicts(1), &server),
+            card(SyncLine::Conflicts(1)),
             ("danger", "1 conflict to resolve".into())
         );
         assert_eq!(
-            card(SyncLine::LocalOnly, &server).1,
-            "Not synced · collections stay on this Mac"
+            card(SyncLine::LocalOnly).1,
+            super::super::settings_view::NOT_SYNCED
         );
-        assert_eq!(
-            card(SyncLine::NotLinked, &server).1,
-            "Not linked to a share"
-        );
+        assert_eq!(card(SyncLine::NotLinked).1, "Not linked to a share");
     }
 
     #[test]
@@ -1433,11 +1374,48 @@ mod tests {
 
 /// Server behaviour: only in builds with the `server` feature.
 #[cfg(all(test, feature = "server"))]
+/// On the mock, the folder is `acme/pay`, a collection whose source is
+/// Cloud and which has no version yet: the studio syncs it, as the real
+/// server's do. (Signed out, the source can't be read: it stays local.)
+pub(super) fn link_cloud(
+    cx: &mut gpui_kit::TestAppContext,
+    window: gpui_kit::AnyWindowHandle,
+    ws: &gpui_kit::Entity<Workspace>,
+    backend: &std::sync::Arc<dyn crate::model::backend::Backend>,
+) {
+    let Some(dev) = backend.dev() else { return };
+    dev.seed_published(
+        "acme",
+        "pay",
+        crate::model::backend::CollectionSource::Cloud,
+        Vec::new(),
+        "sam@acme.dev",
+    );
+    cx.update_window(window, |_, window, cx| {
+        ws.update(cx, |ws, cx| {
+            let server = ws.backend.server().url().to_string();
+            ws.notes.update(cx, |m, cx| {
+                m.cloud = Some(crate::model::publish::CloudLink {
+                    server,
+                    team: "acme".into(),
+                    slug: "pay".into(),
+                });
+                cx.notify();
+            });
+            ws.refresh_publish(false, window, cx);
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+#[cfg(all(test, feature = "server"))]
 mod gpui_tests {
     use super::super::state::StateStore;
     use super::super::workspace::{Workspace, test_backend, test_secrets};
+    use super::link_cloud;
     use super::{OFFLINE_POLL, SYNC_DELAY, SyncLine};
-    use crate::model::backend::{Backend, CollectionKey, ShareUpdate, SyncStatus};
+    use crate::model::backend::{Backend, CollectionKey};
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{
         AnyWindowHandle, AppContext as _, Bounds, Entity, Point, TestAppContext, WindowBounds,
@@ -1492,12 +1470,31 @@ mod gpui_tests {
                 ..Default::default()
             };
             gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| Workspace::new(Some(root), store, test_secrets(), backend, window, cx))
+                cx.new(|cx| {
+                    Workspace::new(
+                        Some(root),
+                        store,
+                        test_secrets(),
+                        backend.clone(),
+                        window,
+                        cx,
+                    )
+                })
             })
             .unwrap()
         });
         cx.run_until_parked();
+        link_cloud(cx, out.0, &out.1, &backend);
         out
+    }
+
+    /// How many files the server holds for the open collection.
+    fn server_files(
+        backend: &Arc<dyn Backend>,
+        ws: &Entity<Workspace>,
+        cx: &mut TestAppContext,
+    ) -> usize {
+        crate::model::backend::testing::server_files(&**backend, &key(ws, cx)).len()
     }
 
     /// Opens `rel`, replaces its text and saves it.
@@ -1659,10 +1656,7 @@ mod gpui_tests {
         assert_eq!(calls.len(), 2, "{calls:?}");
         assert!(matches!(line(cx, &ws), SyncLine::Synced(_)));
         assert!(!shows(cx, window, "status-bar", "Synced just now"));
-        assert!(matches!(
-            backend.sync_status(&key(&ws, cx)),
-            SyncStatus::Synced { requests: 2, .. }
-        ));
+        assert_eq!(server_files(&backend, &ws, cx), 2);
         // `Sync now` goes at once; a second one while it runs is queued,
         // never concurrent.
         cx.update_window(window, |_, window, cx| {
@@ -1730,12 +1724,7 @@ mod gpui_tests {
         })
         .unwrap();
         // Synced: the server adds its counts.
-        assert!(shows(
-            cx,
-            window,
-            "app-settings",
-            "Synced just now · 1 collection · 2 requests"
-        ));
+        assert!(shows(cx, window, "app-settings", "Synced just now"));
         // Offline with a change waiting: only this client knows.
         backend.dev().unwrap().set_offline(true);
         save(cx, window, &ws, "a.yaml", "request:\n  url: https://x\n");
@@ -1754,11 +1743,9 @@ mod gpui_tests {
             "app-settings",
             "Offline · 1 change waiting to sync"
         ));
-        // The server never says anything about this client's work.
-        assert!(matches!(
-            backend.sync_status(&key(&ws, cx)),
-            SyncStatus::Synced { .. }
-        ));
+        // The server has the collection; this client's work is its own.
+        backend.dev().unwrap().set_offline(false);
+        assert!(server_files(&backend, &ws, cx) > 0);
     }
 
     #[gpui_kit::test]
@@ -1817,10 +1804,7 @@ mod gpui_tests {
             assert!(last.contains(rel), "{last}");
         }
         // The server has the edits: nothing waits any more.
-        assert!(matches!(
-            backend.sync_status(&key(&ws, cx)),
-            SyncStatus::Synced { .. }
-        ));
+        assert!(server_files(&backend, &ws, cx) > 0);
     }
 
     #[gpui_kit::test]
@@ -1853,14 +1837,32 @@ mod gpui_tests {
             "sidebar-sync",
             "Offline · 1 change waiting"
         ));
-        // The share's people could not be read offline: once back, they are.
-        let key = key(&ws, cx);
+        // Once back, the change goes up.
         backend.dev().unwrap().set_offline(false);
-        futures::executor::block_on(backend.update_share(&key, ShareUpdate::default())).unwrap();
         cx.executor().advance_clock(OFFLINE_POLL);
         cx.run_until_parked();
         assert!(matches!(line(cx, &ws), SyncLine::Synced(_)));
-        assert!(labelled(cx, window, "title-shared", "Shared · 1"));
+    }
+
+    #[gpui_kit::test]
+    fn opened_offline_before_any_sync_stays_local(cx: &mut TestAppContext) {
+        // Nothing says the folder syncs from the studio until the server
+        // does: no sync base yet, so offline it stays local.
+        let dir = collection(&[("a.yaml", REQUEST)]);
+        let state = tempfile::tempdir().unwrap();
+        let backend = signed_in();
+        backend.dev().unwrap().set_offline(true);
+        let (_, ws) = open_in(
+            cx,
+            dir.path(),
+            backend.clone(),
+            StateStore::at(state.path()),
+        );
+        assert_eq!(line(cx, &ws), SyncLine::LocalOnly);
+        assert!(!ws.read_with(cx, |ws, _| ws.cloud_synced()));
+        cx.executor().advance_clock(OFFLINE_POLL);
+        cx.run_until_parked();
+        assert!(syncs(&backend).is_empty());
     }
 
     #[gpui_kit::test]
@@ -2284,14 +2286,9 @@ mod gpui_tests {
     }
 
     #[gpui_kit::test]
-    fn share_waits_for_a_server_with_the_team_side(cx: &mut TestAppContext) {
-        use crate::model::backend::http::HttpBackend;
-        use crate::model::secrets::MemorySecrets;
-        use crate::model::sessions::MemorySessions;
+    fn share_waits_for_a_folder_that_syncs_from_the_studio(cx: &mut TestAppContext) {
         let dir = collection(&[("a.yaml", REQUEST)]);
-        let sessions = Arc::new(MemorySessions::new(MemorySecrets::default(), None));
-        let backend: Arc<dyn Backend> = Arc::new(HttpBackend::open(None, sessions));
-        assert!(!backend.team_sync());
+        let (_server, backend) = http_signed_in();
         let (_, ws) = open(cx, dir.path(), backend);
         assert_eq!(
             ws.read_with(cx, |ws, cx| ws.share_blocked(cx)),
@@ -2389,11 +2386,6 @@ mod gpui_tests {
         let backend = test_backend();
         let (window, ws) = open(cx, dir.path(), backend.clone());
         assert_eq!(line(cx, &ws), SyncLine::LocalOnly);
-        assert!(shows(cx, window, "sidebar-sync", "Local only"));
-        assert!(
-            shows(cx, window, "sidebar-sync", "Share"),
-            "Share stays, disabled"
-        );
         save(
             cx,
             window,
@@ -2411,41 +2403,6 @@ mod gpui_tests {
             assert!(window.try_find("status-sync").is_none());
         })
         .unwrap();
-        // Clicking the disabled Share does nothing (no dialog, no call).
-        cx.update_window(window, |_, window, cx| {
-            window.within("sidebar-sync").click("sidebar-share", cx);
-        })
-        .unwrap();
-        assert!(
-            !backend
-                .dev()
-                .unwrap()
-                .recorded()
-                .iter()
-                .any(|c| c.starts_with("share"))
-        );
-    }
-
-    #[gpui_kit::test]
-    fn shared_pill_counts_people_with_access(cx: &mut TestAppContext) {
-        let dir = collection(&[("a.yaml", REQUEST)]);
-        let backend = signed_in();
-        let (window, ws) = open(cx, dir.path(), backend.clone());
-        cx.update_window(window, |_, window, cx| {
-            window.render_frame(cx);
-            assert!(window.try_find("title-shared").is_none(), "no link yet");
-        })
-        .unwrap();
-        let key = key(&ws, cx);
-        futures::executor::block_on(backend.invite(&key, "maria@acme.dev")).unwrap();
-        futures::executor::block_on(backend.invite(&key, "sam@acme.dev")).unwrap();
-        futures::executor::block_on(backend.update_share(&key, ShareUpdate::default())).unwrap();
-        cx.update_window(window, |_, window, cx| {
-            ws.update(cx, |ws, cx| ws.refresh_share(window, cx));
-        })
-        .unwrap();
-        cx.run_until_parked();
-        assert!(labelled(cx, window, "title-shared", "Shared · 3"));
     }
 }
 

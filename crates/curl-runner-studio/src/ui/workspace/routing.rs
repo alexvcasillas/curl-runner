@@ -342,18 +342,8 @@ impl Workspace {
             self.environment.clone(),
             self.captured_vars(),
         );
-        let sharing = self.share_sync(window, cx).map(|sync| Sharing {
-            backend: self.backend.clone(),
-            sync,
-            people: self.sync.people,
-        });
-        let view = cx.new(|cx| {
-            let mut view = CollectionSettings::new(root, name, notes, secrets, env, captured, cx);
-            if let Some(sharing) = sharing {
-                view.set_sharing(sharing, cx);
-            }
-            view
-        });
+        let view =
+            cx.new(|cx| CollectionSettings::new(root, name, notes, secrets, env, captured, cx));
         self.push_cloud_source(Some(&view), cx);
         self._settings_events = Some(cx.subscribe_in(&view, window, Self::on_settings_event));
         view.read(cx).focus_handle(cx).focus(window, cx);
@@ -397,8 +387,6 @@ impl Workspace {
             // passed on by `notes_changed`.
             SettingsEvent::Changed => {
                 self.invalidate_secrets();
-                // A Default value may be a shared default: it goes again.
-                self.variables_changed(window, cx);
                 if let Some(c) = &self.state.collection
                     && list_environments(&c.root) != self.environments
                 {

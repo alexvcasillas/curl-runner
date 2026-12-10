@@ -1,8 +1,7 @@
 //! The collection settings page (board: Environments): its own left nav,
 //! the General page (name and folder, read only), the Environments page:
 //! one tab per environment, its variables with where each value comes from,
-//! and the drawer that edits one, and the Sharing page (the Share dialog's
-//! controls, board: Share). Secret values live in the Keychain only: the
+//! and the drawer that edits one. Secret values live in the Keychain only: the
 //! table never shows them, and the drawer reads one when it opens. A
 //! received collection's shared defaults read `Shared by {org}`, locked.
 //!
@@ -19,10 +18,8 @@ use super::settings_kit::{
     small_button, soon_chip, switch, tinted_pill,
 };
 use super::settings_view::AppPage;
-use super::share_dialog::{SUBTITLE as SHARE_SUBTITLE, ShareMode, ShareView};
-use super::share_sync::ShareSync;
 use super::workspace::{edit_notes, notify_error};
-use crate::model::backend::{Backend, CollectionSource};
+use crate::model::backend::CollectionSource;
 use crate::model::collection_meta::{CollectionMeta, VarMeta};
 use crate::model::environments::{
     CapturedVar, DEFAULT_ENVIRONMENT, EnvRow, RowSource, UsageIndex, create_environment, env_file,
@@ -143,16 +140,6 @@ fn switch_warning(target: CollectionSource, slug: &str, version: Option<u32>) ->
 pub enum Page {
     General,
     Environments,
-    Sharing,
-}
-
-/// What the Sharing page needs beyond the page's own notes.
-pub struct Sharing {
-    pub backend: Arc<dyn Backend>,
-    /// The open collection's share, which the workspace keeps.
-    pub sync: Entity<ShareSync>,
-    /// People with access, as the title bar last counted them.
-    pub people: Option<usize>,
 }
 
 /// The status bar while the page is shown.
@@ -398,8 +385,6 @@ pub struct CollectionSettings {
     drawer: Option<Drawer>,
     /// Opened from the app's Settings: Esc and Back return there.
     back_to_settings: bool,
-    /// The Sharing page's server and counts (`None`: no sharing here).
-    sharing: Option<Sharing>,
     /// The General page's Cloud card (`None`: not on Cloud here).
     cloud: Option<CloudSource>,
     /// The source picked in the Cloud card, waiting for its confirm.
@@ -408,9 +393,6 @@ pub struct CollectionSettings {
     switching: bool,
     /// Why the last switch didn't happen.
     switch_error: Option<String>,
-    /// The Sharing page's controls, while it is shown.
-    share_view: Option<Entity<ShareView>>,
-    _share_events: Option<Subscription>,
     focus: FocusHandle,
     _scan: Task<()>,
 }
@@ -469,13 +451,10 @@ impl CollectionSettings {
             page: Page::Environments,
             drawer: None,
             back_to_settings: false,
-            sharing: None,
             cloud: None,
             switch_to: None,
             switching: false,
             switch_error: None,
-            share_view: None,
-            _share_events: None,
             focus: cx.focus_handle(),
             _scan: scan,
         };
@@ -561,7 +540,6 @@ impl CollectionSettings {
         }
     }
 
-    /// The Sharing page's server and counts.
     /// The Cloud card's facts, as the workspace last knew them. A switch
     /// that landed clears its confirm.
     pub fn set_cloud(&mut self, cloud: Option<CloudSource>, cx: &mut Context<Self>) {
@@ -752,41 +730,6 @@ impl CollectionSettings {
         )
     }
 
-    pub fn set_sharing(&mut self, sharing: Sharing, cx: &mut Context<Self>) {
-        self.sharing = Some(sharing);
-        cx.notify();
-    }
-
-    /// A new share (or none: signed out, or nothing open) for the Sharing
-    /// page: the old one's controls go, and a shown page reopens on it.
-    pub fn replace_sharing(
-        &mut self,
-        sharing: Option<Sharing>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.sharing = sharing;
-        self.share_view = None;
-        self._share_events = None;
-        if self.page == Page::Sharing {
-            self.open_sharing(window, cx);
-        }
-        cx.notify();
-    }
-
-    /// People with access, for the nav's count: the share's own once it
-    /// answered, else the title bar's.
-    pub fn sharing_count(&self, cx: &App) -> Option<usize> {
-        let s = self.sharing.as_ref()?;
-        s.sync.read(cx).people().or(s.people)
-    }
-
-    /// The Sharing page's controls, when it is shown.
-    #[cfg(all(test, feature = "server"))]
-    pub fn share_view(&self) -> Option<&Entity<ShareView>> {
-        self.share_view.as_ref()
-    }
-
     #[cfg(test)]
     pub fn set_process_env(&mut self, env: impl Fn(&str) -> Option<String> + 'static, cx: &App) {
         self.process_env = std::rc::Rc::new(env);
@@ -850,32 +793,10 @@ impl CollectionSettings {
         cx.notify();
     }
 
-    pub fn set_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
-        if page == Page::Sharing && !crate::features::SERVER {
-            return;
-        }
+    pub fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
         self.drawer = None;
-        self.share_view = None;
-        self._share_events = None;
-        if page == Page::Sharing {
-            self.open_sharing(window, cx);
-        }
         cx.notify();
-    }
-
-    /// The Share dialog's controls in page form, on the notes as they are
-    /// now; only for an owner who is signed in.
-    fn open_sharing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(s) = &self.sharing else { return };
-        if s.backend.account().is_none() || self.meta(cx).read_only_from.is_some() {
-            return;
-        }
-        let sync = s.sync.clone();
-        let view = cx.new(|cx| ShareView::new(sync.clone(), ShareMode::Page, window, cx));
-        // The nav's count follows the share.
-        self._share_events = Some(cx.observe(&sync, |_, _, cx| cx.notify()));
-        self.share_view = Some(view);
     }
 
     /// Esc: the drawer first, then the page.
@@ -1042,7 +963,6 @@ impl Render for CollectionSettings {
                     self.render_general().children(cloud).into_any_element()
                 }
                 Page::Environments => self.render_environments(cx).into_any_element(),
-                Page::Sharing => self.render_sharing(cx).into_any_element(),
             })
             .children(drawer)
     }
@@ -1070,9 +990,8 @@ impl CollectionSettings {
         };
         let page_item =
             |id: &'static str, label: &'static str, page: Page, cx: &mut Context<Self>| {
-                item(id, label, Some(self.page == page)).on_click(
-                    cx.listener(move |this, _, window, cx| this.set_page(page, window, cx)),
-                )
+                item(id, label, Some(self.page == page))
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_page(page, cx)))
             };
         // The app's own settings, on the Settings screen.
         let app_item =
@@ -1135,19 +1054,6 @@ impl CollectionSettings {
                         .child(self.environments.len().to_string()),
                 ),
             )
-            // Sharing needs the curl-runner server.
-            .when(crate::features::SERVER, |nav| {
-                nav.child(
-                    page_item("settings-sharing", "Sharing", Page::Sharing, cx).children(
-                        self.sharing_count(cx).map(|n| {
-                            div()
-                                .text_size(px(11.))
-                                .text_color(color("text-tertiary"))
-                                .child(n.to_string())
-                        }),
-                    ),
-                )
-            })
             // Members, sync and billing come with the curl-runner server.
             .when(crate::features::SERVER, |nav| {
                 nav.child(section("Workspace", false, false))
@@ -1259,62 +1165,6 @@ impl CollectionSettings {
         self.rows
             .iter()
             .any(|r| matches!(r.source, RowSource::Shared(_)))
-    }
-
-    fn render_sharing(&self, cx: &App) -> impl IntoElement + use<> {
-        let subtitle = div()
-            .text_size(px(13.))
-            .line_height(relative(1.5))
-            .text_color(color("text-secondary"))
-            .child(SHARE_SUBTITLE);
-        // Why there is nothing to change: received, or not signed in.
-        let note = match (&self.meta(cx).read_only_from, &self.sharing) {
-            (Some(org), _) => Some(format!(
-                "Shared with you by {org}. Only the owner can change who has access."
-            )),
-            (None, Some(s)) if s.backend.account().is_some() => None,
-            (None, _) => Some("Sign in to share this collection.".to_string()),
-        };
-        div()
-            .id("sharing-page")
-            .role(Role::Main)
-            .test_support()
-            .aria_label("Sharing")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .child(self.render_header("Sharing", subtitle))
-            .child(
-                div()
-                    .id("sharing-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(px(24.))
-                    .pt(px(8.))
-                    .pb(px(24.))
-                    .child(
-                        div()
-                            .max_w(px(640.))
-                            .children(note.map(|n| {
-                                div()
-                                    .id("sharing-note")
-                                    .test_support()
-                                    .aria_label(n.clone())
-                                    .px(px(16.))
-                                    .py(px(14.))
-                                    .border_1()
-                                    .border_color(color("border-100"))
-                                    .rounded(px(8.))
-                                    .text_size(px(13.))
-                                    .text_color(color("text-secondary"))
-                                    .child(n)
-                            }))
-                            .children(self.share_view.clone()),
-                    ),
-            )
     }
 
     fn render_environments(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -2659,120 +2509,6 @@ mod tests {
         assert!(view.read_with(cx, |v, _| v.drawer_open_on("REGION")));
     }
 
-    #[cfg(feature = "server")]
-    #[gpui_kit::test]
-    fn a_drawer_save_keeps_the_owners_lock(cx: &mut TestAppContext) {
-        use crate::model::backend::share_payload;
-        let state = tempfile::tempdir().unwrap();
-        let backend = super::super::workspace::test_backend();
-        crate::model::backend::testing::sign_in(&*backend);
-        let (dir, window, ws, _) = open_with(cx, state.path(), backend.clone());
-        open_environments(cx, window);
-        cx.update_window(window, |_, window, cx| window.click("settings-sharing", cx))
-            .unwrap();
-        cx.run_until_parked();
-        for id in ["share-default-BASE_URL", "share-lock-BASE_URL"] {
-            cx.update_window(window, |_, window, cx| {
-                window.render_frame(cx);
-                window.click(id, cx)
-            })
-            .unwrap();
-            cx.run_until_parked();
-        }
-        let locked = |cx: &mut TestAppContext| {
-            ws.read_with(cx, |ws, cx| ws.meta(cx).vars["BASE_URL"].share_locked)
-        };
-        assert!(locked(cx));
-        describe(cx, window, &ws, "BASE_URL", "Where Acme's API lives");
-        let meta = ws.read_with(cx, |ws, cx| ws.meta(cx).clone());
-        assert_eq!(meta.vars["BASE_URL"].description, "Where Acme's API lives");
-        assert!(locked(cx), "the drawer keeps the lock");
-        assert!(CollectionMeta::load(state.path(), dir.path()).vars["BASE_URL"].share_locked);
-        // What the next variables call sends.
-        let payload = share_payload(dir.path(), &meta);
-        let base = payload.iter().find(|v| v.name == "BASE_URL").unwrap();
-        assert!(base.locked && base.default.is_some(), "{base:?}");
-    }
-
-    #[cfg(feature = "server")]
-    #[gpui_kit::test]
-    fn sharing_page_shares_like_the_dialog(cx: &mut TestAppContext) {
-        let state = tempfile::tempdir().unwrap();
-        let backend = super::super::workspace::test_backend();
-        crate::model::backend::testing::sign_in(&*backend);
-        let (_dir, window, ws, _) = open_with(cx, state.path(), backend.clone());
-        open_environments(cx, window);
-        cx.update_window(window, |_, window, cx| window.click("settings-sharing", cx))
-            .unwrap();
-        cx.run_until_parked();
-        let view = ws.read_with(cx, |ws, _| ws.settings_view.clone().unwrap());
-        let share = view
-            .read_with(cx, |v, _| v.share_view().cloned())
-            .expect("the page shows the controls");
-        assert!(found(cx, window, "sharing-page"));
-        assert!(found(cx, window, "share-link"));
-        assert!(
-            !found(cx, window, "share-close"),
-            "page form: no dialog chrome"
-        );
-        assert!(!found(cx, window, "share-default-API_TOKEN"));
-        cx.update_window(window, |_, window, cx| {
-            window.click("share-default-BASE_URL", cx)
-        })
-        .unwrap();
-        cx.run_until_parked();
-        assert!(share.read_with(cx, |s, cx| s.shares_default("BASE_URL", cx)));
-        // The page's notes, the workspace's and the saved ones agree.
-        assert!(view.read_with(cx, |v, cx| v.meta(cx).vars["BASE_URL"].share_default));
-        assert!(ws.read_with(cx, |ws, cx| ws.meta(cx).vars["BASE_URL"].share_default));
-        assert_eq!(ws.read_with(cx, |ws, _| ws.sync.people), Some(1));
-        let saved = CollectionMeta::load(state.path(), _dir.path());
-        assert!(saved.vars["BASE_URL"].share_default, "saved");
-        assert!(
-            saved.secret_names.contains(&"API_TOKEN".to_string()),
-            "the rest kept"
-        );
-    }
-
-    #[cfg(feature = "server")]
-    #[gpui_kit::test]
-    fn sharing_page_signed_out_asks_to_sign_in(cx: &mut TestAppContext) {
-        let state = tempfile::tempdir().unwrap();
-        let (_dir, window, ws, _) = open(cx, state.path());
-        open_environments(cx, window);
-        cx.update_window(window, |_, window, cx| window.click("settings-sharing", cx))
-            .unwrap();
-        cx.run_until_parked();
-        assert!(shows(cx, window, "Sign in to share this collection."));
-        let view = ws.read_with(cx, |ws, _| ws.settings_view.clone().unwrap());
-        assert!(view.read_with(cx, |v, _| v.share_view().is_none()));
-    }
-
-    #[cfg(feature = "server")]
-    #[gpui_kit::test]
-    fn signing_out_drops_the_old_sessions_share(cx: &mut TestAppContext) {
-        let state = tempfile::tempdir().unwrap();
-        let backend = super::super::workspace::test_backend();
-        crate::model::backend::testing::sign_in(&*backend);
-        let (_dir, window, ws, _) = open_with(cx, state.path(), backend.clone());
-        open_environments(cx, window);
-        cx.update_window(window, |_, window, cx| window.click("settings-sharing", cx))
-            .unwrap();
-        cx.run_until_parked();
-        let view = ws.read_with(cx, |ws, _| ws.settings_view.clone().unwrap());
-        assert_eq!(view.read_with(cx, |v, cx| v.sharing_count(cx)), Some(1));
-        // Signed out from Settings: the workspace starts over.
-        crate::model::backend::testing::sign_out(&*backend);
-        cx.update_window(window, |_, window, cx| {
-            ws.update(cx, |ws, cx| ws.start_sync(window, cx))
-        })
-        .unwrap();
-        cx.run_until_parked();
-        assert_eq!(view.read_with(cx, |v, cx| v.sharing_count(cx)), None);
-        assert!(view.read_with(cx, |v, _| v.share_view().is_none()));
-        assert!(shows(cx, window, "Sign in to share this collection."));
-    }
-
     /// How many times the workspace wrote the notes.
     fn saves(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> usize {
         ws.read_with(cx, |ws, _| ws.notes_saves)
@@ -2793,7 +2529,7 @@ mod tests {
         let view = ws.read_with(cx, |ws, _| ws.settings_view.clone().unwrap());
         cx.update_window(window, |_, window, cx| {
             view.update(cx, |v, cx| {
-                v.set_page(super::Page::Environments, window, cx);
+                v.set_page(super::Page::Environments, cx);
                 v.open_variable(Some(name), window, cx);
                 let d = v.drawer.as_ref().unwrap();
                 d.description
@@ -2879,110 +2615,5 @@ mod tests {
             meta,
             "saved"
         );
-    }
-
-    #[cfg(feature = "server")]
-    #[gpui_kit::test]
-    fn marked_secret_while_its_tick_is_in_flight_shares_nothing(cx: &mut TestAppContext) {
-        let state = tempfile::tempdir().unwrap();
-        let backend = super::super::workspace::test_backend();
-        crate::model::backend::testing::sign_in(&*backend);
-        let (dir, window, ws, _) = open_with(cx, state.path(), backend.clone());
-        open_environments(cx, window);
-        cx.update_window(window, |_, window, cx| window.click("settings-sharing", cx))
-            .unwrap();
-        cx.run_until_parked();
-        let sync = ws.read_with(cx, |ws, _| ws.share_sync.clone().unwrap());
-        let dev = backend.dev().unwrap();
-        // Tick BASE_URL; its call is held in flight.
-        dev.hold_updates(true);
-        cx.update_window(window, |_, window, cx| {
-            window.click("share-default-BASE_URL", cx)
-        })
-        .unwrap();
-        cx.run_until_parked();
-        assert!(sync.read_with(cx, |s, cx| s.shares_default("BASE_URL", cx)));
-        // Meanwhile the drawer marks it secret (its plain copies kept).
-        let saved = saves(cx, &ws);
-        let view = drawer_on(cx, window, &ws, "BASE_URL");
-        cx.update_window(window, |_, window, cx| {
-            view.update(cx, |v, cx| v.toggle_secret(window, cx))
-        })
-        .unwrap();
-        save(cx, window, &view, Confirmed::KeepCopy);
-        cx.run_until_parked();
-        assert!(
-            !sync.read_with(cx, |s, cx| s.shares_default("BASE_URL", cx)),
-            "the tick went with the mark"
-        );
-        dev.hold_updates(false);
-        cx.run_until_parked();
-        // Nowhere: the notes, the saved notes, the share, the server.
-        let meta = ws.read_with(cx, |ws, cx| ws.meta(cx).clone());
-        assert!(is_secret("BASE_URL", &meta.secret_names));
-        assert!(
-            meta.vars.get("BASE_URL").is_none_or(|v| !v.share_default),
-            "{meta:?}"
-        );
-        assert_eq!(
-            CollectionMeta::load(state.path(), dir.path()),
-            meta,
-            "saved"
-        );
-        assert_eq!(saves(cx, &ws), saved + 1, "the drawer's write only");
-        sync.read_with(cx, |s, cx| {
-            assert!(!s.shares_default("BASE_URL", cx));
-            assert!(!s.offers_share_default("BASE_URL", cx));
-        });
-        let key = ws.read_with(cx, |ws, cx| ws.collection_key(cx).unwrap());
-        let server = futures::executor::block_on(backend.share_settings(&key)).unwrap();
-        let base_url = server
-            .variables
-            .iter()
-            .find(|v| v.name == "BASE_URL")
-            .unwrap();
-        assert!(
-            base_url.secret && base_url.default.is_none(),
-            "{base_url:?}"
-        );
-    }
-
-    #[cfg(feature = "server")]
-    #[gpui_kit::test]
-    fn each_change_writes_the_notes_once(cx: &mut TestAppContext) {
-        let state = tempfile::tempdir().unwrap();
-        let backend = super::super::workspace::test_backend();
-        crate::model::backend::testing::sign_in(&*backend);
-        let (dir, window, ws, _) = open_with(cx, state.path(), backend.clone());
-        let on_disk = || CollectionMeta::load(state.path(), dir.path());
-        let start = saves(cx, &ws);
-        describe(cx, window, &ws, "BASE_URL", "Where the API lives");
-        assert_eq!(saves(cx, &ws), start + 1);
-        assert_eq!(
-            on_disk().vars["BASE_URL"].description,
-            "Where the API lives"
-        );
-        // The same again changes nothing: nothing is written.
-        describe(cx, window, &ws, "BASE_URL", "Where the API lives");
-        assert_eq!(saves(cx, &ws), start + 1);
-        // A tick on the Sharing page: one write once it is accepted.
-        cx.update_window(window, |_, window, cx| window.click("settings-sharing", cx))
-            .unwrap();
-        cx.run_until_parked();
-        assert_eq!(
-            saves(cx, &ws),
-            start + 1,
-            "opening the share writes nothing"
-        );
-        cx.update_window(window, |_, window, cx| {
-            window.click("share-default-BASE_URL", cx)
-        })
-        .unwrap();
-        cx.run_until_parked();
-        assert_eq!(saves(cx, &ws), start + 2);
-        let saved = on_disk();
-        assert!(saved.vars["BASE_URL"].share_default);
-        assert_eq!(saved.vars["BASE_URL"].description, "Where the API lives");
-        assert_eq!(ws.read_with(cx, |ws, cx| ws.meta(cx).clone()), saved);
     }
 }

@@ -26,6 +26,7 @@ pub const SHIPPING_UPDATED_DAYS_AGO: i64 = 3;
 
 /// The team the signed-in account shares as. Accounts carry no team
 /// until plan 3b; the mock's shares are Acme's.
+#[cfg(test)]
 pub const OWNER_TEAM: &str = "Acme";
 
 /// The handoff code the mock's `sign_in_url` sends back.

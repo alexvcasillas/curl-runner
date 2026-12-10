@@ -11,7 +11,6 @@
 
 use super::app::mono_font;
 use super::icons::{self, glyph};
-use super::share_dialog::initials;
 use super::state::Connection;
 use super::workspace::{Workspace, notify_error};
 use super::{backend_call, color};
@@ -608,6 +607,17 @@ impl OpenSharedView {
 }
 
 /// The board's `.btn`: 32px, 13px text.
+/// `JR` for `Jon Rivera`, `AC` for `Acme`.
+fn initials(name: &str) -> String {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    let letters: String = match words.as_slice() {
+        [] => String::new(),
+        [one] => one.chars().take(2).collect(),
+        [a, b, ..] => a.chars().take(1).chain(b.chars().take(1)).collect(),
+    };
+    letters.to_uppercase()
+}
+
 fn dialog_button(id: &'static str, label: impl Into<SharedString>) -> Button {
     Button::new(id)
         .h(px(32.))
@@ -1791,6 +1801,15 @@ mod tests {
     };
     use chrono::Utc;
 
+    #[test]
+    fn initials_are_two_letters() {
+        use super::initials;
+        assert_eq!(initials("Jon Rivera"), "JR");
+        assert_eq!(initials("Acme"), "AC");
+        assert_eq!(initials("Ada Byron Lovelace"), "AB");
+        assert_eq!(initials("  "), "");
+    }
+
     fn shipping() -> SharedCollection {
         SharedCollection {
             link: crate::model::backend::ShareLink {
@@ -2193,7 +2212,7 @@ mod gpui_tests {
             access: Some(Access::InvitedOnly),
             ..Default::default()
         };
-        let url = futures::executor::block_on(s.backend.update_share(&key, update))
+        let url = futures::executor::block_on(s.backend.dev().unwrap().update_share(&key, update))
             .unwrap()
             .link
             .unwrap();
@@ -2331,10 +2350,11 @@ mod gpui_tests {
                 access: Some(Access::InvitedOnly),
                 ..Default::default()
             };
-            let b = futures::executor::block_on(s.backend.update_share(&key, update))
-                .unwrap()
-                .link
-                .unwrap();
+            let b =
+                futures::executor::block_on(s.backend.dev().unwrap().update_share(&key, update))
+                    .unwrap()
+                    .link
+                    .unwrap();
             testing::sign_out(&*s.backend);
             let view = open_flow(cx, &s);
             paste_and_open(cx, &s, &view, &b);
