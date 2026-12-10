@@ -453,6 +453,18 @@ fn rename_and_delete_act_on_a_symlink_not_its_target(cx: &mut TestAppContext) {
             .is_ok_and(|m| m.file_type().is_symlink())
     };
 
+    // Never over the file it points to.
+    let e = err(call(
+        cx,
+        &f,
+        "rename",
+        json!({"path": "link.yaml", "new_name": "a"}),
+    ));
+    assert!(e.contains("already exists"), "{e}");
+    assert!(is_link("link.yaml"));
+    assert_eq!(disk(&f, "a.yaml").as_deref(), Some(REQUEST));
+    assert!(!is_link("a.yaml"));
+
     let out = ok(call(
         cx,
         &f,
