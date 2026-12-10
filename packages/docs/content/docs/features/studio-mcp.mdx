@@ -38,7 +38,7 @@ The assistant starts `curl-runner-studio mcp`, a small bridge that talks to the 
 The first time a program connects, the studio asks **Allow {client} to control curl-runner studio?** with three choices:
 
 - **Allow once** lets it work until it disconnects.
-- **Always allow** remembers the program.
+- **Always allow** remembers the name the assistant reports, not a verified program. Any program running as your user that reports the same name connects without asking.
 - **Deny** refuses it.
 
 An unanswered prompt counts as a denial after two minutes. Remembered programs are listed in the AI assistants card, each with a **Remove** button, and **Forget all** clears the list. While an assistant is connected, the title bar shows an **AI connected** badge.
@@ -118,11 +118,11 @@ The assistant sees these tools. It handles one call at a time. Tools that wait t
 
 ## Safety [#safety]
 
-- **Local only.** The studio listens on a Unix socket in its own app data folder, readable and writable by your user only. There is no network port.
-- **You approve each program.** A program can't call a tool until you allow it.
-- **Inside the collection.** Assistants only touch files inside the open collection. Absolute paths, `..` and symlinks that lead outside are refused.
-- **Secrets stay masked.** Secret values, including Keychain values, show masked, as they do in the app.
-- **Confirmations stay.** Actions the app asks you to confirm need an explicit confirmation argument from the assistant, such as `confirm_deletions`, `replace_changes` or `confirm`.
+- **Local only.** The studio listens on a Unix socket, `mcp.sock`, in its own app data folder, readable and writable by your user only. There is no network port.
+- **You approve each name.** A connection can't call a tool until you allow it.
+- **Files stay in the collection.** The file tools (`list_files`, `read_file`, `write_file`, `new_request`, `new_folder`, `rename`, `duplicate`, `delete`, `problems`) only touch files inside the open collection. Absolute paths, `..` and symlinks that lead outside are refused. Two things reach further: `open_collection`, `new_collection` and `open_from_cloud` take an absolute folder and make it the collection, and `import` reads a Postman file by absolute path.
+- **Keychain secrets stay masked.** Secret values show masked, as they do in the app. `read_file` returns a file's text as is, so a secret typed into a file is shown.
+- **Confirmations need an argument.** Tools with a confirmation argument (`confirm_deletions`, `replace_changes`, `confirm`, `overwrite`) refuse until the assistant passes it. `delete` is the exception: it has no confirmation argument and skips the sidebar's prompt, so naming the path is the confirmation, and it can remove a whole folder.
 - **Every call is logged.** Each call writes one line, `mcp: <client> <tool> <path-or-name>`, with no values.
 
 ## Development builds [#development]
