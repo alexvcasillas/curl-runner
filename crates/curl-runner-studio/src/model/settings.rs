@@ -19,6 +19,7 @@ pub struct Settings {
     pub editor: EditorSettings,
     pub appearance: AppearanceSettings,
     pub sync: SyncSettings,
+    pub mcp: McpSettings,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -62,6 +63,37 @@ impl EditorSettings {
     /// boards.
     pub fn line_height(&self) -> f32 {
         (f32::from(self.font_size) * 18. / 13.).round()
+    }
+}
+
+/// General › AI assistants. Off by default; while off nothing listens.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct McpSettings {
+    /// Let AI assistants control the studio over the local socket.
+    pub enabled: bool,
+    /// Clients the user chose "Always allow" for (exact names).
+    pub allowed_clients: Vec<String>,
+}
+
+// Consumed by the MCP server in later tasks.
+#[allow(dead_code)]
+impl McpSettings {
+    /// Whether `client` is always allowed (exact, case-sensitive).
+    pub fn allows(&self, client: &str) -> bool {
+        self.allowed_clients.iter().any(|c| c == client)
+    }
+
+    /// Always allows `client`, once.
+    pub fn allow(&mut self, client: &str) {
+        if !self.allows(client) {
+            self.allowed_clients.push(client.to_owned());
+        }
+    }
+
+    /// Drops `client` from the always-allowed list.
+    pub fn forget(&mut self, client: &str) {
+        self.allowed_clients.retain(|c| c != client);
     }
 }
 
@@ -181,7 +213,52 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
-    use super::{CheckEvery, EditorSettings, GeneralSettings, Settings, SyncSettings, Theme};
+    use super::{
+        CheckEvery, EditorSettings, GeneralSettings, McpSettings, Settings, SyncSettings, Theme,
+    };
+
+    #[test]
+    fn mcp_settings_default_off_and_round_trip() {
+        let d = tempfile::tempdir().unwrap();
+        let defaults = Settings::load(d.path());
+        assert!(!defaults.mcp.enabled);
+        assert!(defaults.mcp.allowed_clients.is_empty());
+        let s = Settings {
+            mcp: McpSettings {
+                enabled: true,
+                allowed_clients: vec!["Claude Code".into()],
+            },
+            ..Settings::default()
+        };
+        s.save(d.path()).unwrap();
+        assert_eq!(Settings::load(d.path()), s);
+    }
+
+    #[test]
+    fn older_settings_file_loads_mcp_defaults() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d.path().join("settings.json"),
+            r#"{"editor":{"font_size":14}}"#,
+        )
+        .unwrap();
+        let s = Settings::load(d.path());
+        assert_eq!(s.editor.font_size, 14);
+        assert_eq!(s.mcp, McpSettings::default());
+    }
+
+    #[test]
+    fn allow_and_forget_clients() {
+        let mut m = McpSettings::default();
+        m.allow("Claude Code");
+        m.allow("Claude Code");
+        assert_eq!(m.allowed_clients, vec!["Claude Code".to_string()]);
+        assert!(m.allows("Claude Code"));
+        assert!(!m.allows("claude code"));
+        m.forget("Claude Code");
+        assert!(!m.allows("Claude Code"));
+        assert!(m.allowed_clients.is_empty());
+    }
 
     #[test]
     fn settings_roundtrip_and_defaults() {
