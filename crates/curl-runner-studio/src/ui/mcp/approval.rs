@@ -16,8 +16,9 @@ use std::time::Duration;
 
 /// An unanswered prompt denies after this long.
 const TIMEOUT: Duration = Duration::from_secs(120);
-/// The buttons ignore clicks this long after the prompt opens, so a click
-/// meant for another window can't answer it.
+/// Allow once and Always allow ignore clicks this long after the prompt
+/// opens, so a click meant for another window can't allow a client. Deny
+/// answers at once.
 pub const ARM_AFTER: Duration = Duration::from_millis(500);
 const WIDTH: f32 = 480.;
 const HEIGHT: f32 = 190.;
@@ -56,10 +57,10 @@ impl Global for Approvals {}
 pub fn request(token: u64, conn: u64, client: &ClientInfo, peer: &Peer, cx: &mut App) {
     #[cfg(test)]
     cx.default_global::<testing::Log>().asked.push(conn);
-    let program = peer
-        .exe
-        .as_ref()
-        .map_or_else(|| "Unknown program".to_owned(), |p| p.display().to_string());
+    let program = peer.exe.as_ref().map_or_else(
+        || "Unknown program".to_owned(),
+        |p| one_line(&p.to_string_lossy()),
+    );
     let name = shown_name(&client.name);
     let pending = Pending {
         token,
@@ -216,7 +217,7 @@ fn open(token: u64, conn: u64, cx: &mut App) {
 /// The prompt window's content.
 struct Prompt {
     p: Pending,
-    /// Set [`ARM_AFTER`] after opening; until then clicks do nothing.
+    /// Set [`ARM_AFTER`] after opening; until then only Deny answers.
     armed: bool,
     _arm: Task<()>,
 }
@@ -243,7 +244,8 @@ impl Render for Prompt {
         let (token, conn, armed) = (self.p.token, self.p.conn, self.armed);
         let answer = move |decision| {
             move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                if armed {
+                // Deny is never a risk to answer early.
+                if armed || decision == Decision::Deny {
                     McpHost::resolve_approval(token, conn, decision, cx)
                 }
             }

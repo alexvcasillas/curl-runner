@@ -1484,6 +1484,31 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn deny_answers_before_the_buttons_arm(cx: &mut TestAppContext) {
+        let f = open(cx, McpSettings::default());
+        initialize(cx, 1, CLIENT);
+        let window = prompt_window(cx, &f).unwrap();
+        click_in(cx, window, "mcp-deny");
+        assert_eq!(state(cx, 1), Some(ConnState::Closed));
+    }
+
+    #[gpui_kit::test]
+    fn prompt_shows_the_program_on_one_short_line(cx: &mut TestAppContext) {
+        let f = open(cx, McpSettings::default());
+        let exe = format!("/a\nb\u{202E}{}", "x".repeat(300));
+        connect_from(cx, 1, &exe, CLIENT);
+        let shown = prompt(cx, &f).unwrap();
+        let program = format!("/ab{}…", "x".repeat(LOG_FIELD_MAX - "/ab".len()));
+        assert!(
+            shown.ends_with(&format!(
+                "? {program} wants full control: it can run requests, edit files, sync, \
+                 publish and share as you."
+            )),
+            "{shown}"
+        );
+    }
+
+    #[gpui_kit::test]
     fn allow_once_approves_without_remembering(cx: &mut TestAppContext) {
         let f = open(cx, McpSettings::default());
         initialize(cx, 1, CLIENT);

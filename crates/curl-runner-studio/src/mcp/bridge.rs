@@ -102,22 +102,35 @@ impl App for SystemApp {
     }
 
     fn running(&self) -> bool {
-        // The bridge is the same binary, so pgrep always lists it too.
-        Command::new("pgrep")
-            .args(["-x", PROCESS_NAME])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .is_ok_and(|o| others_running(&String::from_utf8_lossy(&o.stdout), std::process::id()))
+        // Bridges are the same binary, so pgrep lists them too: their
+        // command lines tell them from the app.
+        let stdout = |cmd: &mut Command| {
+            cmd.stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        };
+        let Some(pids) = stdout(Command::new("pgrep").args(["-x", PROCESS_NAME])) else {
+            return false;
+        };
+        let pids: Vec<&str> = pids.split_whitespace().collect();
+        if pids.is_empty() {
+            return false;
+        }
+        stdout(Command::new("ps").args(["-o", "pid=,args=", "-p", &pids.join(",")]))
+            .is_some_and(|out| app_running(&out, std::process::id()))
     }
 }
 
-/// Whether pgrep's pid list names a process other than `own`.
-fn others_running(pgrep_stdout: &str, own: u32) -> bool {
-    pgrep_stdout
-        .lines()
-        .filter_map(|l| l.trim().parse::<u32>().ok())
-        .any(|pid| pid != own)
+/// Whether `ps -o pid=,args=` output lists the app: a process other than
+/// `own` that isn't a bridge (whose command line ends in ` mcp`).
+fn app_running(ps_out: &str, own: u32) -> bool {
+    ps_out.lines().any(|line| {
+        let line = line.trim();
+        let (pid, args) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        pid.parse::<u32>().is_ok_and(|pid| pid != own) && !args.trim_end().ends_with(" mcp")
+    })
 }
 
 /// How long the bridge polls for the socket: after launching the app, or when
@@ -183,6 +196,7 @@ pub fn pipe(
         let mut buf = [0u8; 8192];
         loop {
             match input.read(&mut buf) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
                     if tx.write_all(&buf[..n]).is_err() {
@@ -261,12 +275,48 @@ mod tests {
     }
 
     #[test]
-    fn pgrep_output_ignores_our_own_pid() {
-        assert!(!others_running("", 42));
-        assert!(!others_running("42\n", 42));
-        assert!(others_running("42\n77\n", 42));
-        assert!(others_running("77\n", 42));
-        assert!(!others_running("junk\n", 42));
+    fn only_the_app_counts_as_running() {
+        let app = "/Applications/curl-runner studio.app/Contents/MacOS/curl-runner-studio";
+        let bridge = format!("{app} mcp");
+        assert!(!app_running("", 42));
+        // Ourselves, another bridge: not the app.
+        assert!(!app_running(&format!("   42 {bridge}\n"), 42));
+        assert!(!app_running(&format!("42 {bridge}\n77 {bridge}\n"), 42));
+        assert!(app_running(&format!("42 {bridge}\n77 {app}\n"), 42));
+        assert!(app_running(&format!("  77 {app}\n"), 42));
+        assert!(!app_running("junk\n", 42));
+    }
+
+    /// Reads fail with `Interrupted` first, then give `data`.
+    struct Flaky {
+        interrupted: bool,
+        data: Cursor<Vec<u8>>,
+    }
+    impl Read for Flaky {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if !self.interrupted {
+                self.interrupted = true;
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            self.data.read(buf)
+        }
+    }
+
+    #[test]
+    fn pipe_retries_an_interrupted_input_read() {
+        let (ours, peer) = UnixStream::pair().unwrap();
+        let input = Flaky {
+            interrupted: false,
+            data: Cursor::new(b"x\n".to_vec()),
+        };
+        let h = thread::spawn(move || pipe(input, Sink::default(), ours));
+        let mut got = String::new();
+        BufReader::new(peer.try_clone().unwrap())
+            .read_to_string(&mut got)
+            .unwrap();
+        assert_eq!(got, "x\n");
+        drop(peer);
+        h.join().unwrap().unwrap();
     }
 
     #[test]
