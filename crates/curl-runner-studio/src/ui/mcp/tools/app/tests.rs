@@ -203,4 +203,26 @@ mod account {
         let v = ok(call(cx, &f, "sign_in", json!({"server": current.url()})));
         assert_eq!(v["signed_in"], true);
     }
+
+    #[gpui_kit::test]
+    fn sign_in_refuses_cloud_from_a_self_hosted_server(cx: &mut TestAppContext) {
+        let f = open(cx);
+        let own = Server::SelfHosted {
+            url: "https://curl.example.com".into(),
+        };
+        futures::executor::block_on(f.backend.set_server(own.clone())).unwrap();
+        assert!(!signed_in(cx, &f));
+        let calls = f.backend.dev().unwrap().recorded().len();
+        for server in ["cloud", "Cloud", Server::Cloud.url()] {
+            let e = err(call(cx, &f, "sign_in", json!({"server": server})));
+            assert_eq!(e, "Only you can switch servers: use the sign-in screen.");
+        }
+        assert_eq!(f.backend.server(), own, "the saved server is kept");
+        assert_eq!(
+            f.backend.dev().unwrap().recorded().len(),
+            calls,
+            "nothing asked"
+        );
+        f.ws.read_with(cx, |ws, _| assert!(ws.assistant_sign_in.is_none()));
+    }
 }

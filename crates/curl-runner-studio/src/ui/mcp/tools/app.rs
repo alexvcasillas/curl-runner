@@ -80,11 +80,11 @@ pub fn tools() -> Vec<(ToolSpec, ToolFn)> {
                 "sign_in",
                 "Signs in to Cloud or a self-hosted server as Continue in browser does: the \
                  sign-in page opens in the system browser, and this waits until the person \
-                 finishes there. server is \"cloud\" or the current server's URL (the current \
-                 server by default; switching to another is only the person's). While a sign-in is in progress it answers busy.",
+                 finishes there. server is the current server (\"cloud\" or its URL), \
+                 the default; switching to another is only the person's. While a sign-in is in progress it answers busy.",
                 json!({"type": "object", "properties": {
                     "server": {"type": "string",
-                        "description": "\"cloud\", or the current server's URL"},
+                        "description": "The current server: \"cloud\" or its URL"},
                     "timeout_secs": timeout("the sign-in")}}),
             ),
             sign_in,
@@ -212,9 +212,9 @@ fn update_app_settings(
     done(Ok(settings_json(&ws.settings)))
 }
 
-/// `args.server`: the server to sign in to. Only the one the app uses or
-/// curl-runner Cloud: choosing any other is the person's, on the sign-in
-/// screen (the choice is saved at once).
+/// `args.server`: the server to sign in to. Only the one the app uses
+/// (Cloud included, when it is the current one): choosing any other is the
+/// person's, on the sign-in screen (the choice is saved at once).
 #[cfg(feature = "server")]
 fn server_arg(ws: &Workspace, args: &Value) -> Result<Server, String> {
     let current = ws.backend.server();
@@ -226,7 +226,7 @@ fn server_arg(ws: &Workspace, args: &Value) -> Result<Server, String> {
         true => Server::Cloud,
         false => Server::for_url(text),
     };
-    match wanted == current || wanted == Server::Cloud {
+    match wanted == current {
         true => Ok(wanted),
         false => Err("Only you can switch servers: use the sign-in screen.".into()),
     }
