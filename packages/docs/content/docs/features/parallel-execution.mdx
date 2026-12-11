@@ -50,12 +50,14 @@ Control how parallel execution behaves with these settings:
 | --- | --- | --- |
 | `execution` | string | "parallel" or "sequential" (default: "sequential") |
 | `continueOnError` | boolean | Continue executing remaining requests if one fails |
-| `maxConcurrency` | number | Maximum number of requests to run simultaneously (default: unlimited) |
+| `maxConcurrency` | number | Maximum number of requests to run simultaneously (default: 50) |
 | `timeout` | number | Global timeout for each request in milliseconds |
 
 ## Concurrency Control
 
 Use `maxConcurrency` to limit the number of requests that run simultaneously. This is useful for avoiding rate limiting from APIs or preventing overwhelming target servers.
+
+Without `maxConcurrency`, at most 50 requests run at once. Each live request holds its own connection, so thousands at once exhaust sockets and most fail. Set a higher value to raise the cap.
 
 ```yaml title="concurrency-control.yaml"
 # Using CLI options to control concurrency
@@ -200,7 +202,7 @@ curl-runner api-tests.yaml -p --verbose
 | `-p` | Force parallel execution (short flag) |
 | `--execution parallel` | Force parallel execution (long flag) |
 | `--execution sequential` | Force sequential execution |
-| `--max-concurrent <n>` | Limit concurrent requests in parallel mode |
+| `--max-concurrent <n>` | Limit concurrent requests in parallel mode (default: 50) |
 | `--continue-on-error` | Continue execution on failures |
 
 ## Best Practices

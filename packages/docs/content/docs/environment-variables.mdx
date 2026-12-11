@@ -51,7 +51,7 @@ All curl-runner environment variables follow the `CURL_RUNNER_*` naming conventi
 | `CURL_RUNNER_VERBOSE` | boolean | `false` | Enable verbose output with detailed request/response information | `true` |
 | `CURL_RUNNER_EXECUTION` | string | `sequential` | Set execution mode: sequential or parallel | `parallel` |
 | `CURL_RUNNER_CONTINUE_ON_ERROR` | boolean | `false` | Continue execution when individual requests fail | `true` |
-| `CURL_RUNNER_MAX_CONCURRENCY` | number | unlimited | Maximum number of concurrent requests in parallel mode | `5` |
+| `CURL_RUNNER_MAX_CONCURRENCY` | number | `50` | Maximum number of concurrent requests in parallel mode | `5` |
 | `CURL_RUNNER_DRY_RUN` | boolean | `false` | Show curl commands without executing them (dry run mode) | `true` |
 | `CURL_RUNNER_HTTP2` | boolean | `false` | Use HTTP/2 protocol with multiplexing for improved performance | `true` |
 | `CURL_RUNNER_OUTPUT_FORMAT` | string | `pretty` | Set output format: json, pretty, or raw | `json` |

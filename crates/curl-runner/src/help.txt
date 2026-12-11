@@ -14,7 +14,7 @@ OPTIONS:
   -v, --verbose                 Enable verbose output
   -q, --quiet                   Suppress non-error output
   -p, --execution parallel      Execute requests in parallel
-  --max-concurrent <n>          Limit concurrent requests in parallel mode
+  --max-concurrent <n>          Limit concurrent requests in parallel mode (default: 50)
   -c, --continue-on-error       Continue execution on errors
   -o, --output <file>           Save results to file
   --all                         Find all YAML files recursively

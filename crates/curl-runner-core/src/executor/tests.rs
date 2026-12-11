@@ -1124,3 +1124,52 @@ fn complete_moves_the_response_and_keeps_it_only_for_store() {
     assert!(!r.success);
     assert!(kept.is_none());
 }
+
+// ---------- default concurrency cap ----------
+
+/// Peak live requests seen by a server whose every response takes 150 ms.
+fn peak_concurrency(global: Json, n: usize) -> (usize, ExecutionSummary) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let live = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let (l, p) = (live.clone(), peak.clone());
+    let srv = TestServer::with_handler(move |_| {
+        let now = l.fetch_add(1, Ordering::SeqCst) + 1;
+        p.fetch_max(now, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(150));
+        l.fetch_sub(1, Ordering::SeqCst);
+        testkit::Response::from_data(b"ok".to_vec())
+    });
+    let ex = exec(global);
+    let reqs = (0..n).map(|_| json!({ "url": &srv.base_url })).collect();
+    let (s, _) = run(&ex, reqs);
+    (peak.load(Ordering::SeqCst), s)
+}
+
+#[test]
+fn parallel_without_limit_caps_at_default() {
+    let (peak, s) = peak_concurrency(json!({ "execution": PAR }), 80);
+    assert_eq!((s.total, s.successful), (80, 80));
+    assert!(peak <= 50, "peak {peak}");
+    assert!(peak > 1, "peak {peak}");
+}
+
+#[test]
+fn parallel_explicit_limit_above_default_is_kept() {
+    let (peak, s) = peak_concurrency(json!({ "execution": PAR, "maxConcurrency": 70 }), 70);
+    assert_eq!(s.successful, 70);
+    assert!(peak > 50, "peak {peak}");
+}
+
+#[test]
+fn parallel_default_cap_does_not_stop_on_failure() {
+    // Only an explicit limit stops launching after a failure.
+    let srv = TestServer::start();
+    let ex = exec(json!({ "execution": PAR }));
+    let mut reqs = vec![json!({ "url": "file:///etc/passwd" })];
+    reqs.extend((0..59).map(|_| json!({ "url": format!("{}/json/user", srv.base_url) })));
+    let (s, rec) = run(&ex, reqs);
+    assert_eq!((s.total, s.successful, s.failed), (60, 59, 1));
+    assert_eq!(rec.stops, 0);
+}

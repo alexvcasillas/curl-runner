@@ -138,6 +138,25 @@ pub struct GlobalConfig {
     pub defaults: Option<RequestConfig>,
 }
 
+/// Live requests a parallel run allows when `maxConcurrency` is unset. One
+/// connection per request past this point exhausts sockets and ports: 5k
+/// unbounded requests mostly fail, 20k at 50 all pass in well under a second.
+pub const DEFAULT_MAX_CONCURRENCY: u64 = 50;
+
+impl GlobalConfig {
+    /// Cap on live requests in a parallel run: `maxConcurrency` when set,
+    /// [`DEFAULT_MAX_CONCURRENCY`] when unset, `None` (unlimited) for an
+    /// explicit 0.
+    #[must_use]
+    pub fn parallel_limit(&self) -> Option<u64> {
+        match self.max_concurrency {
+            None => Some(DEFAULT_MAX_CONCURRENCY),
+            Some(0) => None,
+            Some(n) => Some(n),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct YamlFile {
@@ -155,4 +174,29 @@ pub struct YamlFile {
     pub requests: Option<Vec<RequestConfig>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<RequestConfig>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn limit(max_concurrency: Option<u64>) -> Option<u64> {
+        GlobalConfig {
+            max_concurrency,
+            ..Default::default()
+        }
+        .parallel_limit()
+    }
+
+    #[test]
+    fn parallel_limit_defaults_to_50() {
+        assert_eq!(limit(None), Some(50));
+    }
+
+    #[test]
+    fn parallel_limit_keeps_explicit_values() {
+        assert_eq!(limit(Some(1)), Some(1));
+        assert_eq!(limit(Some(500)), Some(500));
+        assert_eq!(limit(Some(0)), None);
+    }
 }

@@ -114,7 +114,7 @@ pub enum RunEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RunConfig {
     /// Requests in flight at once: 1 when sequential, `None` for parallel
-    /// without `maxConcurrency` (unbounded).
+    /// with `maxConcurrency: 0` (unbounded); unset is the core default, 50.
     pub concurrency: Option<u64>,
     /// `continueOnError`: a failure does not stop its file's group.
     pub continue_on_error: bool,
@@ -462,10 +462,10 @@ fn execute(
             .map(|(f, (_, r))| (f.clone(), r.len()))
             .collect(),
         config: RunConfig {
-            concurrency: match run.global.max_concurrency {
-                _ if !parallel => Some(1),
-                Some(n) if n > 0 => Some(n),
-                _ => None,
+            concurrency: if parallel {
+                run.global.parallel_limit()
+            } else {
+                Some(1)
             },
             continue_on_error: run.global.continue_on_error == Some(true),
         },
@@ -1765,6 +1765,11 @@ mod tests {
             ),
         )
         .unwrap();
+        fs::write(
+            d.path().join("c.yaml"),
+            format!("global:\n  execution: parallel\nrequest:\n  url: {url}\n"),
+        )
+        .unwrap();
         let config = |target| {
             run(d.path(), target, None)
                 .into_iter()
@@ -1785,6 +1790,13 @@ mod tests {
             config(RunTarget::File("b.yaml".into())),
             RunConfig {
                 concurrency: Some(3),
+                continue_on_error: false
+            }
+        );
+        assert_eq!(
+            config(RunTarget::File("c.yaml".into())),
+            RunConfig {
+                concurrency: Some(50),
                 continue_on_error: false
             }
         );
