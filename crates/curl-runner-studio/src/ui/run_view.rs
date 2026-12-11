@@ -625,11 +625,8 @@ impl RunView {
     /// The status bar's `Concurrency 1 · stop on failure off`.
     pub fn config_label(&self) -> String {
         let c = self.board.config;
-        let concurrency = c
-            .concurrency
-            .map_or_else(|| "unlimited".to_string(), |n| n.to_string());
-        let stop = if c.continue_on_error { "off" } else { "on" };
-        format!("Concurrency {concurrency} · stop on failure {stop}")
+        let stop = if c.stop_on_failure { "on" } else { "off" };
+        format!("Concurrency {} · stop on failure {stop}", c.concurrency)
     }
 
     fn env_label(&self) -> String {
@@ -1696,8 +1693,8 @@ mod tests {
             total: groups.iter().map(|(_, n)| n).sum(),
             groups: groups.iter().map(|(f, n)| (PathBuf::from(f), *n)).collect(),
             config: RunConfig {
-                concurrency: Some(1),
-                continue_on_error: false,
+                concurrency: 1,
+                stop_on_failure: true,
             },
             keychain_names: vec!["API_TOKEN".into()],
         }

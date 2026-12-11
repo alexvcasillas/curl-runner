@@ -1233,3 +1233,10 @@ fn parallel_default_cap_does_not_stop_on_failure() {
     assert_eq!((s.total, s.successful, s.failed), (60, 59, 1));
     assert_eq!(rec.stops, 0);
 }
+
+#[test]
+fn parallel_zero_limit_caps_at_default() {
+    let (peak, s) = peak_concurrency(json!({ "execution": PAR, "maxConcurrency": 0 }), 80);
+    assert_eq!(s.successful, 80);
+    assert!(peak <= 50, "peak {peak}");
+}

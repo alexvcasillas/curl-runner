@@ -138,22 +138,26 @@ pub struct GlobalConfig {
     pub defaults: Option<RequestConfig>,
 }
 
-/// Live requests a parallel run allows when `maxConcurrency` is unset. One
+/// Live requests a parallel run allows when `maxConcurrency` is unset (or 0,
+/// which `validate` reports as an error; there is no unlimited). One
 /// connection per request past this point exhausts sockets and ports: 5k
 /// unbounded requests mostly fail, 20k at 50 all pass in well under a second.
 pub const DEFAULT_MAX_CONCURRENCY: u64 = 50;
 
 impl GlobalConfig {
-    /// Cap on live requests in a parallel run: `maxConcurrency` when set,
-    /// [`DEFAULT_MAX_CONCURRENCY`] when unset, `None` (unlimited) for an
-    /// explicit 0.
+    /// Cap on live requests in a parallel run: a positive `maxConcurrency`,
+    /// else [`DEFAULT_MAX_CONCURRENCY`].
     #[must_use]
-    pub fn parallel_limit(&self) -> Option<u64> {
-        match self.max_concurrency {
-            None => Some(DEFAULT_MAX_CONCURRENCY),
-            Some(0) => None,
-            Some(n) => Some(n),
-        }
+    pub fn parallel_limit(&self) -> u64 {
+        self.explicit_parallel_limit()
+            .unwrap_or(DEFAULT_MAX_CONCURRENCY)
+    }
+
+    /// A positive `maxConcurrency` the user chose. Only such a limit stops
+    /// launching after a failure; the default cap only spreads requests out.
+    #[must_use]
+    pub fn explicit_parallel_limit(&self) -> Option<u64> {
+        self.max_concurrency.filter(|n| *n > 0)
     }
 }
 
@@ -180,7 +184,7 @@ pub struct YamlFile {
 mod tests {
     use super::*;
 
-    fn limit(max_concurrency: Option<u64>) -> Option<u64> {
+    fn limit(max_concurrency: Option<u64>) -> u64 {
         GlobalConfig {
             max_concurrency,
             ..Default::default()
@@ -190,13 +194,13 @@ mod tests {
 
     #[test]
     fn parallel_limit_defaults_to_50() {
-        assert_eq!(limit(None), Some(50));
+        assert_eq!(limit(None), 50);
+        assert_eq!(limit(Some(0)), 50, "0 is no opt-out");
     }
 
     #[test]
     fn parallel_limit_keeps_explicit_values() {
-        assert_eq!(limit(Some(1)), Some(1));
-        assert_eq!(limit(Some(500)), Some(500));
-        assert_eq!(limit(Some(0)), None);
+        assert_eq!(limit(Some(1)), 1);
+        assert_eq!(limit(Some(500)), 500);
     }
 }

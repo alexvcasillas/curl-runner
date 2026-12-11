@@ -101,7 +101,7 @@ requests:
       {
         title: 'Bounded concurrency',
         description:
-          'maxConcurrency caps how many requests are in flight. Leave it unset and everything starts together.',
+          'maxConcurrency caps how many requests are in flight. Left unset, at most 50 run at once.',
       },
       {
         title: 'Complete results',

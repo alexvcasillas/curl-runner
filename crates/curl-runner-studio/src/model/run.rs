@@ -111,13 +111,23 @@ pub enum RunEvent {
 
 /// The run's effective execution settings (the merged global config), for
 /// the status bar.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RunConfig {
-    /// Requests in flight at once: 1 when sequential, `None` for parallel
-    /// with `maxConcurrency: 0` (unbounded); unset is the core default, 50.
-    pub concurrency: Option<u64>,
-    /// `continueOnError`: a failure does not stop its file's group.
-    pub continue_on_error: bool,
+    /// Requests in flight at once: 1 when sequential, else the parallel
+    /// limit (the core default, 50, when unset).
+    pub concurrency: u64,
+    /// A failure stops its file's group: without `continueOnError`, when
+    /// sequential or under a `maxConcurrency` the user set.
+    pub stop_on_failure: bool,
+}
+
+impl Default for RunConfig {
+    fn default() -> Self {
+        RunConfig {
+            concurrency: 1,
+            stop_on_failure: true,
+        }
+    }
 }
 
 /// The redactor a run used, shared so exports and history mask exactly what
@@ -465,9 +475,10 @@ fn execute(
             concurrency: if parallel {
                 run.global.parallel_limit()
             } else {
-                Some(1)
+                1
             },
-            continue_on_error: run.global.continue_on_error == Some(true),
+            stop_on_failure: run.global.continue_on_error != Some(true)
+                && (!parallel || run.global.explicit_parallel_limit().is_some()),
         },
         keychain_names: source.keychain_names(),
     });
@@ -1786,22 +1797,22 @@ mod tests {
         assert_eq!(
             config(RunTarget::File("a.yaml".into())),
             RunConfig {
-                concurrency: Some(1),
-                continue_on_error: true
+                concurrency: 1,
+                stop_on_failure: false
             }
         );
         assert_eq!(
             config(RunTarget::File("b.yaml".into())),
             RunConfig {
-                concurrency: Some(3),
-                continue_on_error: false
+                concurrency: 3,
+                stop_on_failure: true
             }
         );
         assert_eq!(
             config(RunTarget::File("c.yaml".into())),
             RunConfig {
-                concurrency: Some(50),
-                continue_on_error: false
+                concurrency: 50,
+                stop_on_failure: false
             }
         );
     }

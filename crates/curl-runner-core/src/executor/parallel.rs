@@ -2,8 +2,8 @@
 //! `curl::multi::Multi`, driven by `perform` + `wait`.
 //!
 //! - At most `maxConcurrency` requests are live (in flight or waiting for a
-//!   retry); unset means [`DEFAULT_MAX_CONCURRENCY`] (50), an explicit 0 all
-//!   at once. Requests start in order.
+//!   retry); unset or 0 means [`DEFAULT_MAX_CONCURRENCY`] (50). Requests
+//!   start in order.
 //! - Retries never block: a request waiting for its retry delay leaves the
 //!   multi handle and is re-added once its deadline passes.
 //! - With `connectionPool.enabled`, `maxStreamsPerHost` (default 10, as TS)
@@ -64,13 +64,10 @@ pub(super) fn run(
     sink: &mut dyn EventSink,
 ) -> Vec<ExecutionResult> {
     let n = requests.len();
-    let max = ex
-        .global
-        .parallel_limit()
-        .map_or(usize::MAX, |m| usize::try_from(m).unwrap_or(usize::MAX));
+    let max = usize::try_from(ex.global.parallel_limit()).unwrap_or(usize::MAX);
     // The default cap only spreads requests out; stopping early stays tied
     // to a limit the user chose.
-    let explicit = ex.global.max_concurrency.is_some_and(|m| m > 0);
+    let explicit = ex.global.explicit_parallel_limit().is_some();
     let mut r = Runner {
         ex,
         sink,
