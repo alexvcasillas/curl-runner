@@ -530,7 +530,7 @@ fn press_key(window: &mut Window, key: Keystroke, cx: &mut App) {
 /// frontmost and its key window isn't one of GPUI's.
 #[cfg(not(test))]
 fn system_dialog_open(_: &App) -> bool {
-    native::key_window_is_foreign()
+    native::file_picker_open()
 }
 
 /// Test windows have no AppKit behind them: a test opens a "system dialog"
@@ -562,13 +562,20 @@ mod native {
         fn objc_msgSend();
     }
 
-    /// `[NSApp isActive] && keyWindow && !keyWindow.isKindOf(GPUIWindow|GPUIPanel)`.
-    /// Main thread only (tools run there).
-    pub fn key_window_is_foreign() -> bool {
+    /// Whether any of the app's windows is a visible file picker
+    /// (`NSOpenPanel` is an `NSSavePanel`). GPUI shows pickers with
+    /// `beginWithCompletionHandler`, not modally, and an inactive app has no
+    /// key window, so this looks through `[NSApp windows]` rather than at
+    /// the key window. Main thread only (tools run there).
+    pub fn file_picker_open() -> bool {
         // SAFETY: plain AppKit messages on the main thread, each cast to its
         // exact signature; every pointer is checked before it is messaged.
         unsafe {
             let send: unsafe extern "C" fn(Id, Id) -> Id =
+                std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+            let count: unsafe extern "C" fn(Id, Id) -> usize =
+                std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+            let at: unsafe extern "C" fn(Id, Id, usize) -> Id =
                 std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
             let ask: unsafe extern "C" fn(Id, Id) -> i8 =
                 std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
@@ -576,20 +583,23 @@ mod native {
                 std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
             let sel = |name: &CStr| sel_registerName(name.as_ptr());
             let ns_app = objc_getClass(c"NSApplication".as_ptr());
-            if ns_app.is_null() {
+            let panel = objc_getClass(c"NSSavePanel".as_ptr());
+            if ns_app.is_null() || panel.is_null() {
                 return false;
             }
             let app = send(ns_app, sel(c"sharedApplication"));
-            if app.is_null() || ask(app, sel(c"isActive")) == 0 {
+            if app.is_null() {
                 return false;
             }
-            let key = send(app, sel(c"keyWindow"));
-            if key.is_null() {
+            let windows = send(app, sel(c"windows"));
+            if windows.is_null() {
                 return false;
             }
-            ![c"GPUIWindow", c"GPUIPanel"].iter().any(|name| {
-                let class = objc_getClass(name.as_ptr());
-                !class.is_null() && is_kind(key, sel(c"isKindOfClass:"), class) != 0
+            (0..count(windows, sel(c"count"))).any(|i| {
+                let w = at(windows, sel(c"objectAtIndex:"), i);
+                !w.is_null()
+                    && is_kind(w, sel(c"isKindOfClass:"), panel) != 0
+                    && ask(w, sel(c"isVisible")) != 0
             })
         }
     }
