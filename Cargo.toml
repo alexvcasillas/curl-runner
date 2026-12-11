@@ -4,16 +4,16 @@ members = ["crates/curl-runner-core", "crates/curl-runner", "crates/curl-runner-
 
 [workspace.package]
 # Synced from packages/cli/package.json by scripts/sync-cargo-version.sh.
-version = "2.16.0"
+version = "2.17.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/alexvcasillas/curl-runner"
 homepage = "https://www.curl-runner.com"
 
 [workspace.dependencies]
-curl-runner-core = { path = "crates/curl-runner-core", version = "=2.16.0" }
-curl-runner-cloud-proto = { path = "crates/curl-runner-cloud-proto", version = "=2.16.0" }
-curl-runner-cloud-client = { path = "crates/curl-runner-cloud-client", version = "=2.16.0" }
+curl-runner-core = { path = "crates/curl-runner-core", version = "=2.17.0" }
+curl-runner-cloud-proto = { path = "crates/curl-runner-cloud-proto", version = "=2.17.0" }
+curl-runner-cloud-client = { path = "crates/curl-runner-cloud-client", version = "=2.17.0" }
 
 # Release binaries: whole-program LTO for 5-10% less CPU and a smaller binary.
 [profile.release]
