@@ -1,0 +1,5 @@
+[env]
+# aws-lc (TLS via rustls-ffi in the static libcurl) otherwise adds CPU-jitter
+# entropy on the first handshake: ~25 ms of CPU per HTTPS run. The RNG still
+# seeds from the OS; jitter is an extra source mainly needed for FIPS builds.
+AWS_LC_SYS_NO_JITTER_ENTROPY = "1"

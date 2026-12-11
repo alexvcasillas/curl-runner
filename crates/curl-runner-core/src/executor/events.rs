@@ -41,7 +41,13 @@ pub trait EventSink: Send {
     /// A request is about to be checked and sent (not called for skipped
     /// requests or requests that failed to type).
     fn on_start(&mut self, _index: usize, _req: &RequestConfig) {}
+    /// Whether `on_command` should be called for `req`. Building the command
+    /// costs a string per request; return `false` when it is not shown.
+    fn wants_command(&mut self, _index: usize, _req: &RequestConfig) -> bool {
+        true
+    }
     /// The equivalent curl command (TS `logCommand`; the dry-run output).
+    /// Called only when [`EventSink::wants_command`] says so.
     fn on_command(&mut self, _index: usize, _req: &RequestConfig, _command: &str) {}
     /// Transfer number `attempt` (1-based) of `req` finished, including the
     /// last one and transport errors. Fires before the matching `on_retry`
@@ -69,7 +75,11 @@ pub trait EventSink: Send {
 /// Sink that ignores every event.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NoopSink;
-impl EventSink for NoopSink {}
+impl EventSink for NoopSink {
+    fn wants_command(&mut self, _index: usize, _req: &RequestConfig) -> bool {
+        false
+    }
+}
 
 /// Snapshot comparison seam (implemented by `snapshot::ManagerHook`). Called only for successful results of requests with a
 /// `sourceFile`; return `None` when snapshots are not enabled for `req`

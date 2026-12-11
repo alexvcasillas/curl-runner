@@ -9,6 +9,7 @@
 
 use super::{FixValue, Issue, ROOT_PATH};
 use crate::yaml_load::{Event, MAX_DEPTH, Parser};
+use std::cell::OnceCell;
 use std::ops::Range;
 
 /// Where a node sits in the text, as byte ranges.
@@ -51,6 +52,8 @@ enum Frame {
 /// The node tree of the first document; `None` on a syntax error, an empty
 /// stream or input nested deeper than `MAX_DEPTH`.
 fn tree(text: &str) -> Option<Node> {
+    #[cfg(test)]
+    tests::PARSES.with(|n| n.set(n.get() + 1));
     let mut parser = Parser::new(text.as_bytes())?;
     let mut stack: Vec<Frame> = Vec::new();
     loop {
@@ -141,7 +144,7 @@ fn resolve<'a>(
 /// document has a literal `(root)` key), or `None` when it is not in the
 /// first document.
 pub fn locate(text: &str, path: &str) -> Option<NodeSpans> {
-    locate_node(text, path).map(|(spans, _)| spans)
+    SpanIndex::new(text).locate(path)
 }
 
 fn is_root(path: &str) -> bool {
@@ -160,21 +163,7 @@ pub(crate) enum NodeKind {
 
 /// [`locate`], plus the kind of node found.
 pub(crate) fn locate_node(text: &str, path: &str) -> Option<(NodeSpans, NodeKind)> {
-    let root = tree(text)?;
-    let path = if is_root(path) { "" } else { path };
-    let (key, node) = resolve(&root, path, None, true)?;
-    let kind = match node {
-        Node::Scalar(_) => NodeKind::Scalar,
-        Node::Alias(_) => NodeKind::Alias,
-        Node::Seq(..) | Node::Map(..) => NodeKind::Container,
-    };
-    Some((
-        NodeSpans {
-            key,
-            value: node.span(),
-        },
-        kind,
-    ))
+    SpanIndex::new(text).locate_node(path)
 }
 
 /// The range to underline for `issue`:
@@ -185,23 +174,94 @@ pub(crate) fn locate_node(text: &str, path: &str) -> Option<(NodeSpans, NodeKind
 ///   sequence item: its first line);
 /// - the root or an unresolvable path: the first non-blank line, trimmed;
 /// - an empty text: `0..0`.
+///
+/// Parses `text`; for several issues use [`issue_ranges`] or a [`SpanIndex`].
 pub fn issue_range(text: &str, issue: &Issue) -> Range<usize> {
-    if text.is_empty() {
-        return 0..0;
+    SpanIndex::new(text).issue_range(issue)
+}
+
+/// [`issue_range`] for each of `issues`, from one parse of `text`.
+pub fn issue_ranges(text: &str, issues: &[Issue]) -> Vec<Range<usize>> {
+    let index = SpanIndex::new(text);
+    issues.iter().map(|i| index.issue_range(i)).collect()
+}
+
+/// `text` parsed once (on first use) for any number of [`locate`] and
+/// [`issue_range`] lookups.
+pub struct SpanIndex<'a> {
+    text: &'a str,
+    root: OnceCell<Option<Node>>,
+}
+
+impl<'a> SpanIndex<'a> {
+    pub fn new(text: &'a str) -> Self {
+        Self {
+            text,
+            root: OnceCell::new(),
+        }
     }
-    let found = (!is_root(&issue.path))
-        .then(|| locate_node(text, &issue.path))
-        .flatten();
-    let Some((NodeSpans { key, value }, kind)) = found else {
-        return ancestor_range(text, &issue.path).unwrap_or_else(|| first_line(text));
-    };
-    let leaf = kind != NodeKind::Container;
-    let want_key = issue.message.starts_with("Unknown key")
-        || matches!(&issue.fix, Some(f) if matches!(f.value, FixValue::Rename { .. }));
-    match key {
-        Some(k) if want_key || !leaf || value.is_empty() => k,
-        _ if leaf => value,
-        _ => line_at(text, value.start),
+
+    fn root(&self) -> Option<&Node> {
+        self.root.get_or_init(|| tree(self.text)).as_ref()
+    }
+
+    /// [`locate`] against the parsed text.
+    pub fn locate(&self, path: &str) -> Option<NodeSpans> {
+        self.locate_node(path).map(|(spans, _)| spans)
+    }
+
+    pub(crate) fn locate_node(&self, path: &str) -> Option<(NodeSpans, NodeKind)> {
+        let path = if is_root(path) { "" } else { path };
+        let (key, node) = resolve(self.root()?, path, None, true)?;
+        let kind = match node {
+            Node::Scalar(_) => NodeKind::Scalar,
+            Node::Alias(_) => NodeKind::Alias,
+            Node::Seq(..) | Node::Map(..) => NodeKind::Container,
+        };
+        Some((
+            NodeSpans {
+                key,
+                value: node.span(),
+            },
+            kind,
+        ))
+    }
+
+    /// [`issue_range`] against the parsed text.
+    pub fn issue_range(&self, issue: &Issue) -> Range<usize> {
+        let text = self.text;
+        if text.is_empty() {
+            return 0..0;
+        }
+        let found = (!is_root(&issue.path))
+            .then(|| self.locate_node(&issue.path))
+            .flatten();
+        let Some((NodeSpans { key, value }, kind)) = found else {
+            return self
+                .ancestor_range(&issue.path)
+                .unwrap_or_else(|| first_line(text));
+        };
+        let leaf = kind != NodeKind::Container;
+        let want_key = issue.message.starts_with("Unknown key")
+            || matches!(&issue.fix, Some(f) if matches!(f.value, FixValue::Rename { .. }));
+        match key {
+            Some(k) if want_key || !leaf || value.is_empty() => k,
+            _ if leaf => value,
+            _ => line_at(text, value.start),
+        }
+    }
+
+    /// The key (a sequence item: the first line) of the nearest ancestor of
+    /// `path` found in the text, below the root.
+    fn ancestor_range(&self, path: &str) -> Option<Range<usize>> {
+        let mut path = path;
+        while let Some(parent) = parent_path(path) {
+            if let Some(NodeSpans { key, value }) = self.locate(parent) {
+                return Some(key.unwrap_or_else(|| line_at(self.text, value.start)));
+            }
+            path = parent;
+        }
+        None
     }
 }
 
@@ -209,19 +269,6 @@ pub fn issue_range(text: &str, issue: &Issue) -> Range<usize> {
 fn parent_path(path: &str) -> Option<&str> {
     let cut = path.rfind(['.', '['])?;
     (cut > 0).then(|| &path[..cut])
-}
-
-/// The key (a sequence item: the first line) of the nearest ancestor of
-/// `path` found in `text`, below the root.
-fn ancestor_range(text: &str, path: &str) -> Option<Range<usize>> {
-    let mut path = path;
-    while let Some(parent) = parent_path(path) {
-        if let Some(NodeSpans { key, value }) = locate(text, parent) {
-            return Some(key.unwrap_or_else(|| line_at(text, value.start)));
-        }
-        path = parent;
-    }
-    None
 }
 
 /// The line libyaml reports for the syntax error in `text`, trimmed (a
@@ -479,5 +526,134 @@ mod tests {
         let n = MAX_DEPTH + 1;
         let t = format!("{}{}", "[".repeat(n), "]".repeat(n));
         assert_eq!(locate(&t, ""), None);
+    }
+
+    thread_local! {
+        /// How many times [`tree`] ran on this thread.
+        pub(super) static PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    fn lint_issues(t: &str) -> Vec<Issue> {
+        match crate::lint::lint_text(t).unwrap() {
+            crate::lint::LintOutcome::Linted { issues, .. } => issues,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Every rule kind on one file: ranges as `issue_range` gave them
+    /// before ranges came from one parse.
+    const MULTI: &str = "# suite\nversion: 1\nextra: true\nglobal:\n  timeout: -1\n  continueOnError: \"yes\"\nrequests:\n  - name: a\n    url: https://api.example.com\n    method: FETCH\n    body: {x: 1}\n  - name: a\n    url: https://api.example.com/b\n    mehtod: GET\n    retry:\n      backof: 2\n  - name: c\n    headers: {}\n  - &r\n    name: d\n    url: http://x\n    timeout: 0\n";
+
+    #[test]
+    fn multi_issue_file_ranges_are_pinned() {
+        let issues = lint_issues(MULTI);
+        let got: Vec<(&str, Range<usize>, &str, &str)> = issues
+            .iter()
+            .map(|i| {
+                let r = issue_range(MULTI, i);
+                (i.path.as_str(), r.clone(), at(MULTI, r), i.message.as_str())
+            })
+            .collect();
+        assert_eq!(got, PINNED);
+    }
+
+    const PINNED: &[(&str, Range<usize>, &str, &str)] = &[
+        ("extra", 26..30, "true", "Unknown top-level key \"extra\""),
+        ("version", 17..18, "1", "Version should be a string"),
+        (
+            "global.timeout",
+            41..48,
+            "timeout",
+            "Unknown key \"timeout\"",
+        ),
+        (
+            "global.continueOnError",
+            72..77,
+            "\"yes\"",
+            "Must be a boolean",
+        ),
+        (
+            "requests[0].method",
+            145..150,
+            "FETCH",
+            "Invalid method \"FETCH\". Must be: GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS",
+        ),
+        (
+            "requests[0].headers",
+            90..99,
+            "- name: a",
+            "Body present but no Content-Type header; consider adding one",
+        ),
+        (
+            "requests[1].mehtod",
+            219..225,
+            "mehtod",
+            "Unknown key \"mehtod\" (did you mean \"method\"?)",
+        ),
+        (
+            "requests[1].retry.backof",
+            248..254,
+            "backof",
+            "Unknown key \"backof\" (did you mean \"backoff\"?)",
+        ),
+        (
+            "requests[1].retry.count",
+            235..240,
+            "retry",
+            "Retry count is required",
+        ),
+        ("requests[2].url", 260..269, "- name: c", "URL is required"),
+        (
+            "requests[3].url",
+            314..322,
+            "http://x",
+            "Using HTTP instead of HTTPS; consider using HTTPS for security",
+        ),
+        (
+            "requests[3].timeout",
+            336..337,
+            "0",
+            "Timeout must be a positive number",
+        ),
+        (
+            "requests[1]",
+            170..179,
+            "- name: a",
+            "Duplicate request name \"a\" (also at requests[0])",
+        ),
+    ];
+
+    #[test]
+    fn batch_ranges_match_single_ranges() {
+        let issues = lint_issues(MULTI);
+        let one: Vec<_> = issues.iter().map(|i| issue_range(MULTI, i)).collect();
+        assert_eq!(issue_ranges(MULTI, &issues), one);
+        // Unparsable and empty texts take the same fallbacks.
+        for t in ["", "\n  first: [\n", "- a\n- b\n"] {
+            let mut extra = issues.clone();
+            extra.push(issue("", "root"));
+            let one: Vec<_> = extra.iter().map(|i| issue_range(t, i)).collect();
+            assert_eq!(issue_ranges(t, &extra), one, "{t:?}");
+        }
+    }
+
+    #[test]
+    fn issue_ranges_parse_the_text_once() {
+        let mut t = String::from("requests:\n");
+        for i in 0..500 {
+            t.push_str(&format!(
+                "  - url: https://api.example.com/{i}\n    method: POST\n    body: {{id: {i}}}\n"
+            ));
+        }
+        let issues = lint_issues(&t);
+        assert!(issues.len() >= 500, "{}", issues.len());
+        PARSES.with(|n| n.set(0));
+        let ranges = issue_ranges(&t, &issues);
+        assert_eq!(PARSES.with(|n| n.get()), 1);
+        assert!(ranges.iter().all(|r| !r.is_empty()));
+        // A root-only batch never parses.
+        PARSES.with(|n| n.set(0));
+        issue_ranges(&t, &[issue("", "m")]);
+        assert_eq!(PARSES.with(|n| n.get()), 0);
     }
 }

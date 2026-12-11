@@ -1527,6 +1527,7 @@ dependencies = [
 name = "curl-runner-core"
 version = "2.16.0"
 dependencies = [
+ "aho-corasick",
  "chrono",
  "curl",
  "curl-runner-cloud-proto",

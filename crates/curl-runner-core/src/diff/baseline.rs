@@ -149,7 +149,7 @@ impl BaselineManager {
         if let Some(h) = &result.headers {
             b.headers = Some(normalize_headers(h));
         }
-        b.body = result.body.clone();
+        b.body = result.body.as_deref().cloned();
         if config.include_timings == Some(true) {
             b.timing = result.metrics.as_ref().map(|m| m.duration);
         }
@@ -360,7 +360,7 @@ mod tests {
             HeaderValue::One("application/json".into()),
         );
         r.headers = Some(h);
-        r.body = Some(json!({"id": 1, "name": "Test", "timestamp": "2024-01-01"}));
+        r.body = Some(json!({"id": 1, "name": "Test", "timestamp": "2024-01-01"}).into());
         r.metrics = Some(Metrics {
             duration: 150.0,
             ..Default::default()
@@ -372,7 +372,7 @@ mod tests {
     fn create_baseline_all_fields() {
         let b = mgr().create_baseline(&result(), &DiffConfig::default());
         assert_eq!(b.status, Some(json!(200)));
-        assert_eq!(b.body, result().body);
+        assert_eq!(b.body, result().body.map(crate::model::Body::into_json));
         assert!(b.headers.is_some());
         assert_eq!(b.hash.len(), 8);
         assert!(!b.captured_at.is_empty());

@@ -87,7 +87,7 @@ mod tests {
 
     fn result(r: &RequestConfig) -> ExecutionResult {
         let mut e = ExecutionResult::new(r.clone(), true);
-        e.body = Some(json!({"a": 1}));
+        e.body = Some(json!({"a": 1}).into());
         e
     }
 

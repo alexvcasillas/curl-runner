@@ -120,7 +120,7 @@ fn resolve<'a>(resp: &'a Response, rest: &'a Json, path: &str) -> Option<Cow<'a,
     }
     let base: &Json = match index {
         None => &resp.body,
-        Some(i) => match &resp.body {
+        Some(i) => match &*resp.body {
             Json::Array(a) => a.get(i.parse::<usize>().ok()?)?,
             _ => return None,
         },
@@ -240,7 +240,7 @@ mod tests {
             status: 201,
             headers,
             header_history: vec![],
-            body: json!({"id": 456, "data": {"token": "jwt-token-here", "user": {"id": 789, "name": "Test User"}}}),
+            body: json!({"id": 456, "data": {"token": "jwt-token-here", "user": {"id": 789, "name": "Test User"}}}).into(),
             metrics: Metrics {
                 duration: 150.0,
                 size: Some(1024.0),
@@ -284,7 +284,7 @@ mod tests {
     #[test]
     fn extract_body_root_and_index_without_cloning_paths() {
         let mut r = resp();
-        r.body = json!([{"id": 1}, {"id": 2}]);
+        r.body = json!([{"id": 1}, {"id": 2}]).into();
         let mut s = Store::new();
         extract(
             &cfg(&[

@@ -8,8 +8,8 @@ impl Logger {
     pub(super) fn raw_result(&self, c: &mut Console, r: &ExecutionResult) {
         if r.success
             && self.cfg.show_body
-            && truthy(r.body.as_ref())
-            && let Some(body) = &r.body
+            && truthy(r.body.as_deref())
+            && let Some(body) = r.body.as_deref()
         {
             c.out(&self.secrets(&format_json(body, "raw")));
         }

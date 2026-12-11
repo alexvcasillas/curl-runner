@@ -313,3 +313,82 @@ fn every_model_key_is_accepted_and_bogus_key_warns_once() {
         assert_eq!(unknown_warnings(&bad), 1, "{section}: {bad:?}");
     }
 }
+
+fn issues_of(text: &str) -> Vec<Issue> {
+    match lint_text(text).unwrap() {
+        LintOutcome::Linted { issues, .. } => issues,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn duplicate_names_warn_once_per_name_at_the_second_use() {
+    let names = ["a", "b", "a", "a", "b", "x:y", "x:z", "c"];
+    let mut t = String::from("requests:\n");
+    for n in names {
+        t.push_str(&format!(
+            "  - name: \"{n}\"\n    url: https://api.example.com\n"
+        ));
+    }
+    let dupes: Vec<_> = issues_of(&t)
+        .into_iter()
+        .filter(|i| i.message.starts_with("Duplicate"))
+        .map(|i| (i.path, i.message))
+        .collect();
+    assert_eq!(
+        dupes,
+        [
+            (
+                "requests[2]".to_string(),
+                "Duplicate request name \"a\" (also at requests[0])".to_string()
+            ),
+            (
+                "requests[4]".to_string(),
+                "Duplicate request name \"b\" (also at requests[1])".to_string()
+            ),
+            (
+                "requests[6]".to_string(),
+                "Duplicate request name \"x\" (also at requests[5])".to_string()
+            ),
+        ]
+    );
+}
+
+/// Guards the request-name checks against going quadratic again: 60,000
+/// requests took about 18 s on a debug build with linear name lookups.
+#[test]
+fn many_named_requests_lint_in_linear_time() {
+    // `n` requests, a third of them repeating an earlier name.
+    let doc = |n: usize| {
+        let mut t = String::from("requests:\n");
+        for i in 0..n {
+            t.push_str(&format!(
+                "  - name: r{}\n    url: https://api.example.com/{i}\n",
+                i % (n * 2 / 3)
+            ));
+        }
+        t
+    };
+    // Fastest of three runs, checking the duplicates each time.
+    let time = |n: usize| {
+        let t = doc(n);
+        (0..3)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                let issues = issues_of(&t);
+                let took = start.elapsed();
+                let dups = issues
+                    .iter()
+                    .filter(|i| i.message.starts_with("Duplicate"))
+                    .count();
+                assert_eq!(dups, n / 3);
+                took
+            })
+            .min()
+            .expect("three runs")
+    };
+    // Self-calibrating: 4x the input costs ~4x when linear, ~16x when
+    // quadratic, whatever the machine's speed.
+    let (small, large) = (time(15_000), time(60_000));
+    assert!(large < small * 10, "15k: {small:?}, 60k: {large:?}");
+}

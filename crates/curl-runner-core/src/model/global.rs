@@ -138,6 +138,29 @@ pub struct GlobalConfig {
     pub defaults: Option<RequestConfig>,
 }
 
+/// Live requests a parallel run allows when `maxConcurrency` is unset (or 0,
+/// which `validate` reports as an error; there is no unlimited). One
+/// connection per request past this point exhausts sockets and ports: 5k
+/// unbounded requests mostly fail, 20k at 50 all pass in well under a second.
+pub const DEFAULT_MAX_CONCURRENCY: u64 = 50;
+
+impl GlobalConfig {
+    /// Cap on live requests in a parallel run: a positive `maxConcurrency`,
+    /// else [`DEFAULT_MAX_CONCURRENCY`].
+    #[must_use]
+    pub fn parallel_limit(&self) -> u64 {
+        self.explicit_parallel_limit()
+            .unwrap_or(DEFAULT_MAX_CONCURRENCY)
+    }
+
+    /// A positive `maxConcurrency` the user chose. Only such a limit stops
+    /// launching after a failure; the default cap only spreads requests out.
+    #[must_use]
+    pub fn explicit_parallel_limit(&self) -> Option<u64> {
+        self.max_concurrency.filter(|n| *n > 0)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct YamlFile {
@@ -155,4 +178,29 @@ pub struct YamlFile {
     pub requests: Option<Vec<RequestConfig>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<RequestConfig>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn limit(max_concurrency: Option<u64>) -> u64 {
+        GlobalConfig {
+            max_concurrency,
+            ..Default::default()
+        }
+        .parallel_limit()
+    }
+
+    #[test]
+    fn parallel_limit_defaults_to_50() {
+        assert_eq!(limit(None), 50);
+        assert_eq!(limit(Some(0)), 50, "0 is no opt-out");
+    }
+
+    #[test]
+    fn parallel_limit_keeps_explicit_values() {
+        assert_eq!(limit(Some(1)), 1);
+        assert_eq!(limit(Some(500)), 500);
+    }
 }

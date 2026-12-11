@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 /// 2)` text, redacted.
 pub fn to_json(s: &ExecutionSummary, r: &Redactor) -> String {
     let value = serde_json::to_value(s).unwrap_or(serde_json::Value::Null);
-    r.redact(&js_stringify_pretty(&value, 2))
+    r.redact(&js_stringify_pretty(&value, 2)).into_owned()
 }
 
 fn is_skipped(res: &ExecutionResult) -> bool {
@@ -200,7 +200,7 @@ pub fn to_markdown(s: &ExecutionSummary, title_text: &str, env: &str, r: &Redact
             ));
         }
     }
-    r.redact(&out)
+    r.redact(&out).into_owned()
 }
 
 /// Single-quote a path for the shell when it needs it.
@@ -284,7 +284,7 @@ mod tests {
         let ok = res("List charges", true, Some(200));
         let mut bad = res("Create <charge> & more", false, Some(500));
         bad.error = Some("boom with hunter2 \"quoted\"".into());
-        bad.body = Some(Json::String("body hunter2".into()));
+        bad.body = Some(Json::String("body hunter2".into()).into());
         let mut skip = res("Refund", false, None);
         skip.skipped = Some(true);
         create_summary(vec![ok, bad, skip], 4800.0)

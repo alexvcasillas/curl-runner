@@ -2,15 +2,16 @@
 //! `curl::multi::Multi`, driven by `perform` + `wait`.
 //!
 //! - At most `maxConcurrency` requests are live (in flight or waiting for a
-//!   retry); unset or 0 means all at once. Requests start in order.
+//!   retry); unset or 0 means [`DEFAULT_MAX_CONCURRENCY`] (50). Requests
+//!   start in order.
 //! - Retries never block: a request waiting for its retry delay leaves the
 //!   multi handle and is re-added once its deadline passes.
 //! - With `connectionPool.enabled`, `maxStreamsPerHost` (default 10, as TS)
 //!   becomes `CURLMOPT_MAX_HOST_CONNECTIONS`; HTTP/2 multiplexing is always on.
-//! - With a limit below the request count, a failure without
+//! - With an explicit limit below the request count, a failure without
 //!   `continueOnError` stops launching new requests (the ones already started
-//!   finish and are reported). Without a limit every request runs, like TS
-//!   `Promise.all`.
+//!   finish and are reported). Without one (unset or 0) every request runs,
+//!   like TS `Promise.all`; the default cap only spreads them out.
 //! - Errors building a transfer (missing formData file, guard) fail the
 //!   request at once, without retries (TS checked them before sending).
 //! - As in TS, neither `when` nor the response store is used in this mode.
@@ -18,6 +19,8 @@
 use super::AttemptOutcome;
 use super::retry::{Attempt, RetryPolicy, deadline, delay_duration};
 use super::{EventSink, Executor, PreparedRequest, untyped_failure};
+#[cfg(doc)]
+use crate::model::DEFAULT_MAX_CONCURRENCY;
 use crate::model::{ExecutionResult, RequestConfig};
 use crate::transport::{self, Collector, TransportError};
 use curl::easy::Easy2;
@@ -61,10 +64,10 @@ pub(super) fn run(
     sink: &mut dyn EventSink,
 ) -> Vec<ExecutionResult> {
     let n = requests.len();
-    let max = match ex.global.max_concurrency {
-        Some(m) if m > 0 => usize::try_from(m).unwrap_or(usize::MAX),
-        _ => usize::MAX,
-    };
+    let max = usize::try_from(ex.global.parallel_limit()).unwrap_or(usize::MAX);
+    // The default cap only spreads requests out; stopping early stays tied
+    // to a limit the user chose.
+    let explicit = ex.global.explicit_parallel_limit().is_some();
     let mut r = Runner {
         ex,
         sink,
@@ -72,7 +75,7 @@ pub(super) fn run(
         live: HashMap::new(),
         handles: HashMap::new(),
         results: (0..n).map(|_| None).collect(),
-        bounded: max < n,
+        bounded: explicit && max < n,
         stop: false,
     };
     let mut pending = requests.into_iter().enumerate();
@@ -155,7 +158,7 @@ impl Runner<'_> {
     /// request (no retry); an add failure counts as a failed attempt.
     fn add(&mut self, i: usize) {
         let l = &self.live[&i];
-        let easy = match transport::build_easy(&l.req, &self.ex.global, &self.ex.cwd) {
+        let easy = match transport::easy::build_checked(&l.req, &self.ex.global, &self.ex.cwd) {
             Ok(e) => e,
             Err(e) => {
                 let l = self.live.remove(&i).expect("live entry");
@@ -335,7 +338,7 @@ pub(super) fn send_one(
     multi: &Multi,
     req: &RequestConfig,
 ) -> Result<Attempt, NoAttempt> {
-    let easy = match transport::build_easy(req, &ex.global, &ex.cwd) {
+    let easy = match transport::easy::build_checked(req, &ex.global, &ex.cwd) {
         Ok(e) => e,
         Err(e) => return Err(Some(e)),
     };

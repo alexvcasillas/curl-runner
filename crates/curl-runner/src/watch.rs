@@ -166,6 +166,7 @@ fn setup_watcher(files: &[String], tx: Sender<Msg>, ui: &mut dyn Ui) -> Option<R
         }
         Err(e) => {
             // The loop owns the UI; surface watcher errors on stderr.
+            crate::output::flush_stdout();
             eprintln!("⚠ Watch error: {e}");
         }
     }) {

@@ -172,7 +172,7 @@ mod tests {
             status,
             headers,
             header_history: vec![],
-            body: Json::Null,
+            body: Json::Null.into(),
             metrics: Metrics::default(),
         })
     }

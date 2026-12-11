@@ -32,7 +32,7 @@ use crate::parser::ParseError;
 use crate::security::path_guard;
 use crate::security::redact::Redactor;
 use crate::transport::{self, Response};
-use crate::{postprocess, security};
+use crate::{postprocess, security, store};
 use indexmap::IndexMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -176,12 +176,10 @@ impl Executor {
                 let env: EnvLookup = &*self.env;
                 interpolate::interpolate_request_json(raw, &InterpCtx::new(&vars, Some(store), env))
             }
-            None => {
-                serde_path_to_error::deserialize(raw.clone()).map_err(|e| ParseError::Invalid {
-                    field: e.path().to_string(),
-                    message: e.inner().to_string(),
-                })
-            }
+            None => serde_path_to_error::deserialize(raw).map_err(|e| ParseError::Invalid {
+                field: e.path().to_string(),
+                message: e.inner().to_string(),
+            }),
         };
         res.map_err(|e| e.to_string())
     }
@@ -205,11 +203,13 @@ impl Executor {
         if let Err(e) = security::check_request(req, &self.global, &self.cwd) {
             return Some(failed(req, e.message, start));
         }
-        sink.on_command(index, req, &transport::to_curl_command(req, &self.global));
+        if sink.wants_command(index, req) {
+            sink.on_command(index, req, &transport::to_curl_command(req, &self.global));
+        }
         if self.dry_run() {
             // Missing formData files fail in dry-run too (TS checks them
             // first); building the handle checks them without I/O side effects.
-            if let Err(e) = transport::build_easy(req, &self.global, &self.cwd) {
+            if let Err(e) = transport::easy::build_checked(req, &self.global, &self.cwd) {
                 return Some(failed(req, e.message, start));
             }
             let mut r = ExecutionResult::new(req.clone(), true);
@@ -221,17 +221,16 @@ impl Executor {
     }
 
     /// Final result of a sent request: failure after the last attempt, or
-    /// success followed by `expect` and the snapshot hook. Returns the
-    /// response for store extraction when the result succeeded and the
-    /// request has a `store` block (otherwise the response is moved into the
-    /// result without copies).
+    /// success followed by `expect` and the snapshot hook. The response
+    /// moves into the result; when the result succeeded and the request has
+    /// a `store` block, the extracted store values come back too.
     fn complete(
         &self,
         req: &RequestConfig,
         policy: &retry::RetryPolicy,
         last: retry::Attempt,
         start: Instant,
-    ) -> (ExecutionResult, Option<Response>) {
+    ) -> (ExecutionResult, Option<Store>) {
         let mut resp = match last {
             Err(e) => return (failed(req, e.message, start), None),
             Ok(r) if policy.is_retryable_status(r.status) => {
@@ -246,7 +245,14 @@ impl Executor {
         resp.metrics.duration = ms_since(start);
         let mut result = ExecutionResult::new(req.clone(), true);
         postprocess::apply_validation(&mut result, req.expect.as_ref(), &resp);
-        let kept = (result.success && req.store.is_some()).then(|| resp.clone());
+        let stored = match &req.store {
+            Some(cfg) if result.success => {
+                let mut new = Store::new();
+                store::extract(cfg, &resp, &mut new);
+                Some(new)
+            }
+            _ => None,
+        };
         let Response {
             status,
             headers,
@@ -268,7 +274,7 @@ impl Executor {
             postprocess::apply_snapshot(&mut result, s);
         }
         let ok = result.success;
-        (result, kept.filter(|_| ok))
+        (result, stored.filter(|_| ok))
     }
 }
 

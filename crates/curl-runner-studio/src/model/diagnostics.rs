@@ -1,6 +1,6 @@
 //! Editor diagnostics: lint results mapped onto byte ranges of the buffer.
 
-use curl_runner_core::lint::spans::{issue_range, parse_error_range};
+use curl_runner_core::lint::spans::{SpanIndex, parse_error_range};
 use curl_runner_core::lint::{Issue, LintOutcome, Severity, lint_text};
 use std::ops::Range;
 
@@ -38,17 +38,21 @@ pub fn diagnose(text: &str) -> Vec<StudioDiagnostic> {
     match lint_text(text) {
         Err(crash) => whole_text_error(text, crash.0),
         Ok(LintOutcome::ParseError(message)) => whole_text_error(text, message),
-        Ok(LintOutcome::Linted { issues, .. }) => issues
-            .into_iter()
-            .map(|issue| StudioDiagnostic {
-                range: issue_range(text, &issue),
-                severity: issue.severity,
-                message: issue.message.clone(),
-                path: issue.path.clone(),
-                fix: issue.fix.as_ref().map(|f| f.description.clone()),
-                issue: Some(issue),
-            })
-            .collect(),
+        Ok(LintOutcome::Linted { issues, .. }) => {
+            // One parse for every issue's range.
+            let spans = SpanIndex::new(text);
+            issues
+                .into_iter()
+                .map(|issue| StudioDiagnostic {
+                    range: spans.issue_range(&issue),
+                    severity: issue.severity,
+                    message: issue.message.clone(),
+                    path: issue.path.clone(),
+                    fix: issue.fix.as_ref().map(|f| f.description.clone()),
+                    issue: Some(issue),
+                })
+                .collect()
+        }
     }
 }
 
@@ -274,5 +278,21 @@ mod tests {
         );
         // Only at the root: a nested file of that name is a request file.
         assert!(!diagnose_file(std::path::Path::new("a/curl-runner.yaml"), config).is_empty());
+    }
+
+    #[test]
+    fn ranges_match_the_single_issue_lookup() {
+        let t = "requests:\n  - name: a\n    url: http://x\n    body: {a: 1}\n  - name: a\n    mehtod: GET\n";
+        let d = diagnose(t);
+        assert!(d.len() >= 4, "{d:?}");
+        for x in &d {
+            let issue = x.issue.as_ref().unwrap();
+            assert_eq!(
+                x.range,
+                curl_runner_core::lint::spans::issue_range(t, issue),
+                "{}",
+                x.path
+            );
+        }
     }
 }

@@ -66,7 +66,7 @@ mod tests {
             status,
             headers: Headers::new(),
             header_history: vec![],
-            body: json!({"data": "test"}),
+            body: json!({"data": "test"}).into(),
             metrics: Metrics {
                 duration: 100.0,
                 ..Default::default()

@@ -66,7 +66,7 @@ requests:
 | `execution` | `'sequential'` \| `'parallel'` | `'sequential'` | How to execute multiple requests |
 | `continueOnError` | boolean | `false` | Whether to continue execution after errors |
 | `http2` | boolean | `false` | Use HTTP/2 for every request. See [HTTP/2](/docs/features/http2) |
-| `maxConcurrency` | number | unlimited | Maximum concurrent requests in parallel mode |
+| `maxConcurrency` | number | `50` | Maximum concurrent requests in parallel mode |
 | `variables` | object | `{}` | Global variables for all requests |
 | `output` | object | - | Output formatting configuration |
 | `defaults` | object | `{}` | Default request settings for all requests (any property of the [request object](/docs/api-reference/request-object)) |

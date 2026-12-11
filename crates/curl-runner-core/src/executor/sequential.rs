@@ -6,9 +6,9 @@
 use super::parallel;
 use super::retry::{RetryPolicy, deadline, delay_duration};
 use super::{AttemptOutcome, EventSink, Executor, PreparedRequest, untyped_failure};
+use crate::condition;
 use crate::interpolate::Store;
 use crate::model::{ExecutionResult, RequestConfig};
-use crate::{condition, store, transport};
 use curl::multi::Multi;
 use std::time::{Duration, Instant};
 
@@ -56,16 +56,14 @@ pub(super) fn run(
             }
         }
 
-        let Some((result, resp)) = execute(ex, &multi, index, &req, start, sink) else {
+        let Some((result, stored)) = execute(ex, &multi, index, &req, start, sink) else {
             break; // cancelled mid-request: not reported
         };
 
         // TS logs the result, then the stored values.
         let ok = result.success;
         sink.on_result(index, &result);
-        if let (Some(resp), Some(cfg)) = (&resp, &req.store) {
-            let mut new = Store::new();
-            store::extract(cfg, resp, &mut new);
+        if let Some(new) = stored {
             if !new.is_empty() {
                 sink.on_stored(&new);
             }
@@ -88,7 +86,7 @@ fn execute(
     req: &RequestConfig,
     start: Instant,
     sink: &mut dyn EventSink,
-) -> Option<(ExecutionResult, Option<transport::Response>)> {
+) -> Option<(ExecutionResult, Option<Store>)> {
     if let Some(r) = ex.preflight(index, req, start, sink) {
         return Some((r, None));
     }

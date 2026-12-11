@@ -336,7 +336,7 @@ pub fn checks(result: &ExecutionResult) -> Vec<Check> {
 
     if let Some(body) = &expect.body {
         let mut found = Vec::new();
-        leaves(result.body.as_ref(), body, "", &[], true, &mut found);
+        leaves(result.body.as_deref(), body, "", &[], true, &mut found);
         for leaf in found {
             out.push(Check {
                 label: leaf.label,
@@ -828,7 +828,7 @@ mod tests {
         };
         let mut r = ExecutionResult::new(request, success);
         r.status = Some(status);
-        r.body = Some(body);
+        r.body = Some(body.into());
         r.headers = Some(IndexMap::from([(
             "content-type".to_string(),
             HeaderValue::One("application/json".into()),
@@ -900,7 +900,7 @@ mod tests {
                 status,
                 headers: r.headers.clone().unwrap(),
                 header_history: vec![],
-                body,
+                body: body.into(),
                 metrics: r.metrics.clone().unwrap(),
             };
             let cfg = r.request.expect.clone().unwrap();

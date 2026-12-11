@@ -398,7 +398,7 @@ impl ResultView {
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
             .map(|(_, v)| v.clone());
-        let body = r.body.as_ref().filter(|b| !b.is_null()).map(|b| {
+        let body = r.body.as_deref().filter(|b| !b.is_null()).map(|b| {
             let shown = display_body(b);
             let tokens = if matches!(b, Json::String(_)) {
                 Vec::new()
@@ -423,7 +423,10 @@ impl ResultView {
         let body_failed = checks
             .iter()
             .any(|c| !c.passed && c.label.starts_with("body"));
-        let diff = match (req.expect.as_ref().and_then(|e| e.body.as_ref()), &r.body) {
+        let diff = match (
+            req.expect.as_ref().and_then(|e| e.body.as_ref()),
+            r.body.as_deref(),
+        ) {
             (Some(expected), Some(actual))
                 if body_failed && !matches!(actual, Json::String(_) | Json::Null) =>
             {
@@ -1550,7 +1553,7 @@ mod tests {
         request.expect = serde_json::from_value(serde_json::json!({ "status": 201 })).ok();
         let mut r = ExecutionResult::new(request, true);
         r.status = Some(201);
-        r.body = Some(serde_json::json!({ "id": "ch_1" }));
+        r.body = Some(serde_json::json!({ "id": "ch_1" }).into());
         r.metrics = Some(curl_runner_core::model::Metrics {
             duration: 184.,
             size: Some(412.),
@@ -1624,7 +1627,7 @@ mod tests {
                 .ok();
         let mut r = ExecutionResult::new(request, false);
         r.status = Some(200);
-        r.body = Some(serde_json::json!({ "id": "ch_1", "amount": 2000 }));
+        r.body = Some(serde_json::json!({ "id": "ch_1", "amount": 2000 }).into());
         let v = ResultView::new(&r);
         assert!(v.http_ok && !v.ok);
         assert_eq!(
@@ -1645,7 +1648,7 @@ mod tests {
                 (DiffKind::Removed, "- \"amount\": 2000")
             ]
         );
-        r.body = Some(serde_json::json!({ "id": "ch_1", "amount": 2500 }));
+        r.body = Some(serde_json::json!({ "id": "ch_1", "amount": 2500 }).into());
         assert!(
             ResultView::new(&r).diff.is_none(),
             "no diff when the body passes"

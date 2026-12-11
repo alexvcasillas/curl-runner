@@ -5,16 +5,33 @@
 # package works".
 set -e
 
-case "$(uname -s)" in
+# Platform. bash (macOS /bin/sh) knows it without a fork: HOSTTYPE matches
+# `uname -m`, Rosetta included, and on macOS both architectures are accepted
+# below anyway. bash keeps inherited values (tcsh exports HOSTTYPE=unknown or
+# intel-mac), so only a machine name we know is trusted. Elsewhere one
+# `uname -sm` ("<os> <machine>").
+sys='' machine=''
+if [ -n "${BASH_VERSION-}" ]; then
+  # shellcheck disable=SC3028 # bash-only on purpose; other shells use uname
+  case "${OSTYPE-}:${HOSTTYPE-}" in
+    darwin*:x86_64 | darwin*:arm64 | darwin*:aarch64) sys=Darwin machine="$HOSTTYPE" ;;
+  esac
+fi
+if [ -z "$sys" ]; then
+  uname_sm="$(uname -sm)"
+  sys="${uname_sm% *}"
+  machine="${uname_sm##* }"
+fi
+case "$sys" in
   Linux) os=linux ;;
   Darwin) os=darwin ;;
   MINGW* | MSYS* | CYGWIN*) os=win32 ;;
-  *) os="$(uname -s)" ;;
+  *) os="$sys" ;;
 esac
-case "$(uname -m)" in
+case "$machine" in
   x86_64 | amd64) cpu=x64 ;;
   aarch64 | arm64) cpu=arm64 ;;
-  *) cpu="$(uname -m)" ;;
+  *) cpu="$machine" ;;
 esac
 
 exe=curl-runner
@@ -31,29 +48,81 @@ esac
 # manager installed the arm64 package (and vice versa): accept either.
 case "$os" in darwin) candidates="$candidates darwin-arm64 darwin-x64" ;; esac
 
-# Resolve this script through bin symlinks (npm, bun and yarn link it) to
-# the real package directory. No readlink -f: older macOS lacks it.
 self="$0"
+# npm's Windows .cmd shim passes a backslash path.
+while :; do
+  case "$self" in
+    *\\*) self="${self%%\\*}/${self#*\\}" ;;
+    *) break ;;
+  esac
+done
+case "$self" in
+  */*) self_dir="${self%/*}" ;;
+  *) self_dir=. ;;
+esac
+
+# Fast path, no forks: the usual bin links (npm/bun/yarn local .bin, npm
+# global prefix, bun global), checked with `-ef` (same file) instead of
+# readlink, then Node's first two lookups from the package: nested and
+# sibling. Skipped when the package directory itself is a link (pnpm, npm
+# link), whose real location only the slow path resolves.
+if [ -L "$self" ]; then
+  for guess in \
+    "$self_dir/../@curl-runner/cli/bin/curl-runner" \
+    "$self_dir/../lib/node_modules/@curl-runner/cli/bin/curl-runner" \
+    "$self_dir/../install/global/node_modules/@curl-runner/cli/bin/curl-runner"; do
+    if [ ! -L "$guess" ] && [ "$self" -ef "$guess" ] 2>/dev/null; then
+      self="$guess"
+      break
+    fi
+  done
+fi
+case "$self" in
+  */@curl-runner/cli/bin/curl-runner)
+    pkg_dir="${self%/bin/curl-runner}"
+    if [ ! -L "$self" ] && [ ! -L "$pkg_dir" ]; then
+      for platform in $candidates; do
+        for bin in \
+          "$pkg_dir/node_modules/@curl-runner/cli-$platform/bin/$exe" \
+          "${pkg_dir%/cli}/cli-$platform/bin/$exe"; do
+          if [ -f "$bin" ]; then
+            exec "$bin" "$@"
+          fi
+        done
+      done
+    fi
+    ;;
+esac
+
+# Slow path: resolve this script through bin symlinks to the real package
+# directory. No readlink -f: older macOS lacks it.
 while [ -L "$self" ]; do
   link="$(readlink "$self")"
   case "$link" in
     /*) self="$link" ;;
-    *) self="$(dirname -- "$self")/$link" ;;
+    *) case "$self" in
+         */*) self="${self%/*}/$link" ;;
+         *) self="./$link" ;;
+       esac ;;
   esac
 done
-pkg_dir="$(CDPATH='' cd -- "$(dirname -- "$self")/.." && pwd -P)"
+case "$self" in
+  */*) self_dir="${self%/*}" ;;
+  *) self_dir=. ;;
+esac
+pkg_dir="$(CDPATH='' cd -P -- "${self_dir:-/}/.." && pwd -P)"
 
 # Node module resolution from pkg_dir: <ancestor>/node_modules/<name>.
 # Covers npm (nested or hoisted), bun, pnpm (.pnpm siblings) and yarn.
 for platform in $candidates; do
   dir="$pkg_dir"
   while :; do
-    bin="$dir/node_modules/@curl-runner/cli-$platform/bin/$exe"
+    bin="${dir%/}/node_modules/@curl-runner/cli-$platform/bin/$exe"
     if [ -f "$bin" ]; then
       exec "$bin" "$@"
     fi
-    [ "$dir" = "/" ] && break
-    dir="$(dirname "$dir")"
+    [ -z "$dir" ] || [ "$dir" = "/" ] && break
+    dir="${dir%/*}"
   done
 done
 

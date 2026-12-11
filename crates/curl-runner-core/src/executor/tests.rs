@@ -588,6 +588,35 @@ fn dry_run_does_not_send_and_emits_command() {
 }
 
 #[test]
+fn command_is_built_only_for_sinks_that_want_it() {
+    struct NoCommand(Rec);
+    impl EventSink for NoCommand {
+        fn wants_command(&mut self, _index: usize, _req: &RequestConfig) -> bool {
+            false
+        }
+        fn on_command(&mut self, i: usize, req: &RequestConfig, command: &str) {
+            self.0.on_command(i, req, command);
+        }
+        fn on_result(&mut self, i: usize, r: &ExecutionResult) {
+            self.0.on_result(i, r);
+        }
+    }
+    for mode in both() {
+        let ex = exec(json!({ "execution": mode, "dryRun": true }));
+        let mut sink = NoCommand(Rec::default());
+        let s = ex.run(
+            vec![prep(
+                json!({ "url": "http://127.0.0.1:1/a", "body": { "x": 1 } }),
+            )],
+            &mut sink,
+        );
+        assert_eq!(s.successful, 1, "{mode}");
+        assert!(sink.0.commands.is_empty(), "{mode}");
+        assert_eq!(sink.0.results.len(), 1, "{mode}");
+    }
+}
+
+#[test]
 fn dry_run_preserves_request_and_methods() {
     let ex = exec(json!({ "dryRun": true }));
     let methods = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"];
@@ -1084,12 +1113,12 @@ fn parallel_burst_with_failures_terminates() {
 }
 
 #[test]
-fn complete_moves_the_response_and_keeps_it_only_for_store() {
+fn complete_moves_the_response_and_extracts_only_for_store() {
     let resp = || Response {
         status: 200,
         headers: Default::default(),
         header_history: vec![],
-        body: json!({ "id": 7 }),
+        body: json!({ "id": 7 }).into(),
         metrics: Default::default(),
     };
     let ex = exec(json!({}));
@@ -1098,10 +1127,10 @@ fn complete_moves_the_response_and_keeps_it_only_for_store() {
         ..Default::default()
     };
     let policy = retry::RetryPolicy::for_request(&plain);
-    let (r, kept) = ex.complete(&plain, &policy, Ok(resp()), Instant::now());
+    let (r, stored) = ex.complete(&plain, &policy, Ok(resp()), Instant::now());
     assert!(r.success);
-    assert_eq!(r.body, Some(json!({ "id": 7 })));
-    assert!(kept.is_none());
+    assert_eq!(r.body, Some(json!({ "id": 7 }).into()));
+    assert!(stored.is_none());
 
     let storing = RequestConfig {
         store: Some(
@@ -1111,16 +1140,103 @@ fn complete_moves_the_response_and_keeps_it_only_for_store() {
         ),
         ..plain.clone()
     };
-    let (r, kept) = ex.complete(&storing, &policy, Ok(resp()), Instant::now());
-    assert_eq!(r.body, Some(json!({ "id": 7 })));
-    assert_eq!(kept.unwrap().body, json!({ "id": 7 }));
+    let (r, stored) = ex.complete(&storing, &policy, Ok(resp()), Instant::now());
+    assert_eq!(r.body, Some(json!({ "id": 7 }).into()));
+    assert_eq!(stored.unwrap().get("id").map(String::as_str), Some("7"));
 
-    // A failed result never hands the response to the store.
+    // A failed result never feeds the store.
     let failing = RequestConfig {
         expect: Some(serde_json::from_value(json!({ "status": 201 })).unwrap()),
         ..storing
     };
-    let (r, kept) = ex.complete(&failing, &policy, Ok(resp()), Instant::now());
+    let (r, stored) = ex.complete(&failing, &policy, Ok(resp()), Instant::now());
     assert!(!r.success);
-    assert!(kept.is_none());
+    assert!(stored.is_none());
+}
+
+#[test]
+fn complete_parses_the_body_only_when_something_reads_it() {
+    let resp = || Response {
+        status: 200,
+        headers: Default::default(),
+        header_history: vec![],
+        body: crate::model::Body::from_bytes(br#"{"id":7.0}"#.to_vec(), None),
+        metrics: Default::default(),
+    };
+    let ex = exec(json!({}));
+    let plain = RequestConfig {
+        url: "http://x".into(),
+        ..Default::default()
+    };
+    let policy = retry::RetryPolicy::for_request(&plain);
+    let (r, _) = ex.complete(&plain, &policy, Ok(resp()), Instant::now());
+    let body = r.body.as_ref().unwrap();
+    assert!(!body.is_parsed());
+    assert_eq!(**body, json!({ "id": 7 }));
+
+    for read in [
+        json!({ "url": "http://x", "expect": { "body": { "id": 7 } } }),
+        json!({ "url": "http://x", "store": { "id": "body.id" } }),
+    ] {
+        let req: RequestConfig = serde_json::from_value(read.clone()).unwrap();
+        let (r, _) = ex.complete(&req, &policy, Ok(resp()), Instant::now());
+        assert!(r.success, "{read}");
+        assert!(r.body.as_ref().unwrap().is_parsed(), "{read}");
+    }
+}
+
+// ---------- default concurrency cap ----------
+
+/// Peak live requests seen by a server whose every response takes 150 ms.
+fn peak_concurrency(global: Json, n: usize) -> (usize, ExecutionSummary) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let live = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let (l, p) = (live.clone(), peak.clone());
+    let srv = TestServer::with_handler(move |_| {
+        let now = l.fetch_add(1, Ordering::SeqCst) + 1;
+        p.fetch_max(now, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(150));
+        l.fetch_sub(1, Ordering::SeqCst);
+        testkit::Response::from_data(b"ok".to_vec())
+    });
+    let ex = exec(global);
+    let reqs = (0..n).map(|_| json!({ "url": &srv.base_url })).collect();
+    let (s, _) = run(&ex, reqs);
+    (peak.load(Ordering::SeqCst), s)
+}
+
+#[test]
+fn parallel_without_limit_caps_at_default() {
+    let (peak, s) = peak_concurrency(json!({ "execution": PAR }), 80);
+    assert_eq!((s.total, s.successful), (80, 80));
+    assert!(peak <= 50, "peak {peak}");
+    assert!(peak > 1, "peak {peak}");
+}
+
+#[test]
+fn parallel_explicit_limit_above_default_is_kept() {
+    let (peak, s) = peak_concurrency(json!({ "execution": PAR, "maxConcurrency": 70 }), 70);
+    assert_eq!(s.successful, 70);
+    assert!(peak > 50, "peak {peak}");
+}
+
+#[test]
+fn parallel_default_cap_does_not_stop_on_failure() {
+    // Only an explicit limit stops launching after a failure.
+    let srv = TestServer::start();
+    let ex = exec(json!({ "execution": PAR }));
+    let mut reqs = vec![json!({ "url": "file:///etc/passwd" })];
+    reqs.extend((0..59).map(|_| json!({ "url": format!("{}/json/user", srv.base_url) })));
+    let (s, rec) = run(&ex, reqs);
+    assert_eq!((s.total, s.successful, s.failed), (60, 59, 1));
+    assert_eq!(rec.stops, 0);
+}
+
+#[test]
+fn parallel_zero_limit_caps_at_default() {
+    let (peak, s) = peak_concurrency(json!({ "execution": PAR, "maxConcurrency": 0 }), 80);
+    assert_eq!(s.successful, 80);
+    assert!(peak <= 50, "peak {peak}");
 }

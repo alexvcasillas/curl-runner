@@ -8,7 +8,7 @@ pub use curl_command::to_curl_command;
 pub use easy::{Collector, build_easy};
 pub use response::finish;
 
-use crate::model::{GlobalConfig, HeaderBlock, Headers, Json, Metrics, RequestConfig};
+use crate::model::{Body, GlobalConfig, HeaderBlock, Headers, Metrics, RequestConfig};
 use std::path::{Path, PathBuf};
 
 /// A completed HTTP exchange.
@@ -19,7 +19,8 @@ pub struct Response {
     pub headers: Headers,
     /// Every header block (1xx, redirects, final), final last.
     pub header_history: Vec<HeaderBlock>,
-    pub body: Json,
+    /// Parsed on first read (see [`Body`]).
+    pub body: Body,
     pub metrics: Metrics,
 }
 

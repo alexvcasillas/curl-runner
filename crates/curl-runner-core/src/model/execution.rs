@@ -1,7 +1,7 @@
 //! Execution result types (`types/execution.ts`).
 
 use super::serde_util::{ser_f64, ser_opt_f64};
-use super::{DiffCompareResult, Json, RequestConfig, SnapshotCompareResult};
+use super::{Body, DiffCompareResult, RequestConfig, SnapshotCompareResult};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
@@ -82,7 +82,7 @@ pub struct ExecutionResult {
         deserialize_with = "super::serde_util::keep_null",
         skip_serializing_if = "Option::is_none"
     )]
-    pub body: Option<Json>,
+    pub body: Option<Body>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
