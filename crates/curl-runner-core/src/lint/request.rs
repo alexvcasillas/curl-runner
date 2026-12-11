@@ -128,10 +128,8 @@ fn validate_request_fields(cx: &mut Ctx, req: &Json, path: &str, is_defaults: bo
     cx.check_unknown_keys(req, VALID_REQUEST_KEYS, path)?;
 
     if let Some(name) = truthy_prop(req, "name") {
-        let entry = format!("{path}:{}", js_string(name));
-        if !cx.request_names.contains(&entry) {
-            cx.request_names.push(entry);
-        }
+        cx.request_names
+            .insert(format!("{path}:{}", js_string(name)));
     }
 
     let url_v = truthy_prop(req, "url");

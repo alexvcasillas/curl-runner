@@ -9,6 +9,7 @@
 use crate::jsval::JsVal;
 use crate::model::Json;
 use crate::snapshot::json::js_entries;
+use indexmap::IndexSet;
 
 pub use crate::jsval::truthy;
 
@@ -52,8 +53,8 @@ pub type Res = Result<(), Crash>;
 #[derive(Default)]
 pub struct Ctx {
     pub issues: Vec<Issue>,
-    /// `requestNames` (a JS `Set` of `path:name`).
-    pub request_names: Vec<String>,
+    /// `requestNames` (a JS `Set` of `path:name`, in insertion order).
+    pub request_names: IndexSet<String>,
     /// True while checking `global` and `defaults` blocks: the runner does not
     /// interpolate them, so `${...}` is not a valid number there.
     pub literal_only: bool,

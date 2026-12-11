@@ -8,6 +8,7 @@ use super::issues::{
 };
 use super::request::validate_request_config;
 use crate::model::Json;
+use indexmap::IndexMap;
 
 const VALID_TOP_LEVEL_KEYS: &[&str] = &[
     "version",
@@ -171,24 +172,32 @@ pub fn validate_requests_pass(content: &Json, cx: &mut Ctx) -> Res {
 /// `checkDuplicateRequestNames`: entries are `path:name`, split on `:` (so a
 /// name is cut at its first colon, as in TS).
 pub fn check_duplicate_names(_content: &Json, cx: &mut Ctx) -> Res {
-    let mut names: Vec<(String, Vec<String>)> = Vec::new();
+    // name -> (first path, second path), in first-seen order.
+    let mut names: IndexMap<&str, (&str, Option<&str>)> = IndexMap::new();
     for entry in &cx.request_names {
         let mut parts = entry.split(':');
-        let path = parts.next().unwrap_or_default().to_string();
-        let name = parts.next().unwrap_or_default().to_string();
-        match names.iter_mut().find(|(n, _)| *n == name) {
-            Some((_, paths)) => paths.push(path),
-            None => names.push((name, vec![path])),
-        }
+        let path = parts.next().unwrap_or_default();
+        let name = parts.next().unwrap_or_default();
+        names
+            .entry(name)
+            .and_modify(|(_, second)| {
+                second.get_or_insert(path);
+            })
+            .or_insert((path, None));
     }
-    for (name, paths) in names {
-        if paths.len() > 1 {
-            cx.add(
-                &paths[1],
-                Severity::Warning,
-                format!("Duplicate request name \"{name}\" (also at {})", paths[0]),
-            );
-        }
+    let dupes: Vec<_> = names
+        .into_iter()
+        .filter_map(|(name, (first, second))| {
+            second.map(|second| {
+                (
+                    second.to_string(),
+                    format!("Duplicate request name \"{name}\" (also at {first})"),
+                )
+            })
+        })
+        .collect();
+    for (path, message) in dupes {
+        cx.add(&path, Severity::Warning, message);
     }
     Ok(())
 }
