@@ -7,11 +7,15 @@ set -e
 
 # Platform. bash (macOS /bin/sh) knows it without a fork: HOSTTYPE matches
 # `uname -m`, Rosetta included, and on macOS both architectures are accepted
-# below anyway. Elsewhere one `uname -sm` ("<os> <machine>").
+# below anyway. bash keeps inherited values (tcsh exports HOSTTYPE=unknown or
+# intel-mac), so only a machine name we know is trusted. Elsewhere one
+# `uname -sm` ("<os> <machine>").
 sys='' machine=''
-if [ -n "${BASH_VERSION-}" ] && [ -n "${HOSTTYPE-}" ]; then
+if [ -n "${BASH_VERSION-}" ]; then
   # shellcheck disable=SC3028 # bash-only on purpose; other shells use uname
-  case "${OSTYPE-}" in darwin*) sys=Darwin machine="$HOSTTYPE" ;; esac
+  case "${OSTYPE-}:${HOSTTYPE-}" in
+    darwin*:x86_64 | darwin*:arm64 | darwin*:aarch64) sys=Darwin machine="$HOSTTYPE" ;;
+  esac
 fi
 if [ -z "$sys" ]; then
   uname_sm="$(uname -sm)"
@@ -45,6 +49,13 @@ esac
 case "$os" in darwin) candidates="$candidates darwin-arm64 darwin-x64" ;; esac
 
 self="$0"
+# npm's Windows .cmd shim passes a backslash path.
+while :; do
+  case "$self" in
+    *\\*) self="${self%%\\*}/${self#*\\}" ;;
+    *) break ;;
+  esac
+done
 case "$self" in
   */*) self_dir="${self%/*}" ;;
   *) self_dir=. ;;

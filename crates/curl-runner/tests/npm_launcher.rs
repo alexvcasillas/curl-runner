@@ -233,3 +233,45 @@ fn missing_platform_package_fails_clearly() {
         "{err}"
     );
 }
+
+#[test]
+fn inherited_shell_platform_variables_do_not_mislead() {
+    // tcsh exports OSTYPE/HOSTTYPE with its own values; bash keeps them.
+    let d = tmp();
+    let l = launcher_in(d.path());
+    binary_in(d.path(), &platform());
+    for host in ["unknown", "intel-mac", "powerpc"] {
+        let out = Command::new(&l)
+            .args(["a b", "", "--version"])
+            .env("OSTYPE", "darwin")
+            .env("HOSTTYPE", host)
+            .current_dir(d.path())
+            .output()
+            .unwrap();
+        assert_ran(&out, &platform(), d.path());
+    }
+}
+
+#[test]
+fn windows_shim_backslash_path() {
+    // npm's .cmd shim runs `sh "%dp0%\..\@curl-runner\cli\bin\curl-runner"`;
+    // sourcing keeps that $0 while reading the real file.
+    let d = tmp();
+    let l = launcher_in(d.path());
+    binary_in(d.path(), &platform());
+    fs::create_dir_all(d.path().join("node_modules/.bin")).unwrap();
+    let out = Command::new("sh")
+        .args([
+            "-c",
+            ". \"$L\"",
+            r"node_modules\.bin\..\@curl-runner\cli\bin\curl-runner",
+            "a b",
+            "",
+            "--version",
+        ])
+        .env("L", &l)
+        .current_dir(d.path())
+        .output()
+        .unwrap();
+    assert_ran(&out, &platform(), d.path());
+}
