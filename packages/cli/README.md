@@ -47,7 +47,9 @@ The `curl-runner` bin is `bin/curl-runner`, a POSIX `sh` launcher
 (`#!/usr/bin/env sh`): it maps `uname` to the platform, finds
 `node_modules/@curl-runner/cli-<platform>/bin/curl-runner` by walking up
 `node_modules` directories like Node's resolver (npm nested/hoisted, Bun
-global, pnpm `.pnpm` siblings, yarn), and `exec`s it. If the platform is
+global, pnpm `.pnpm` siblings, yarn), and `exec`s it. The usual layouts
+resolve with builtins only; the one extra process is `uname`, and on macOS
+not even that. If the platform is
 unsupported or its package is missing (for example after `--omit=optional`),
 it exits 1 with a message saying so.
 
