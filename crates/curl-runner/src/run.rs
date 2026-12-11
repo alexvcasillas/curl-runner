@@ -429,7 +429,13 @@ impl RunCtx {
             return EXIT_INTERRUPTED;
         }
         reporter.console.flush();
-        exit::determine(&summary, &global)
+        let code = exit::determine(&summary, &global);
+        if mode != ExecutionMode::Watch {
+            // The process exits next: freeing every response body (GBs for
+            // big JSON) is wasted work the OS does for free.
+            std::mem::forget(summary);
+        }
+        code
     }
 
     /// The reference multi-file run semantics (TS `executeMain` loop): one

@@ -258,7 +258,7 @@ mod tests {
         .unwrap();
         let mut r = ExecutionResult::new(request, true);
         r.status = status;
-        r.body = Some(body);
+        r.body = Some(body.into());
         r
     }
 

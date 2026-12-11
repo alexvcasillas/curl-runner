@@ -149,7 +149,7 @@ impl SnapshotManager {
             s.headers = Some(normalize_headers(h));
         }
         if has("body") {
-            s.body = result.body.clone();
+            s.body = result.body.as_deref().cloned();
         }
         s.hash = snapshot_hash(&s);
         s
@@ -482,7 +482,7 @@ mod tests {
             HeaderValue::One("application/json".into()),
         );
         r.headers = Some(h);
-        r.body = Some(json!({"id": 1, "name": "Test", "timestamp": "2024-01-01"}));
+        r.body = Some(json!({"id": 1, "name": "Test", "timestamp": "2024-01-01"}).into());
         r
     }
 
@@ -542,7 +542,10 @@ mod tests {
     #[test]
     fn creates_snapshot_with_body_only_by_default() {
         let s = mgr().create_snapshot(&mock_result(), &cfg(json!({"include": ["body"]})));
-        assert_eq!(s.body, mock_result().body);
+        assert_eq!(
+            s.body,
+            mock_result().body.map(crate::model::Body::into_json)
+        );
         assert_eq!(s.status, None);
         assert_eq!(s.headers, None);
         assert_eq!(s.hash.len(), 8);
@@ -865,7 +868,7 @@ mod tests {
         let ci = dir_mgr(tmp.path(), UpdateMode::None, true);
         assert!(run(&ci, &mock_result(), json!({})).matches);
         let mut changed = mock_result();
-        changed.body = Some(json!({"id": 2}));
+        changed.body = Some(json!({"id": 2}).into());
         assert!(!run(&ci, &changed, json!({})).matches);
     }
 
@@ -876,7 +879,7 @@ mod tests {
         run(&m, &mock_result(), json!({}));
         let before = std::fs::read(snap_file(tmp.path())).unwrap();
         let mut changed = mock_result();
-        changed.body = Some(json!({"id": 2, "name": "Test", "timestamp": "2024-01-01"}));
+        changed.body = Some(json!({"id": 2, "name": "Test", "timestamp": "2024-01-01"}).into());
         let r = run(&m, &changed, json!({}));
         assert!(!r.matches && !r.updated && !r.is_new);
         assert_eq!(r.differences[0].path, "body.id");
@@ -894,7 +897,7 @@ mod tests {
             );
             let m = dir_mgr(tmp.path(), mode, false);
             let mut changed = mock_result();
-            changed.body = Some(json!({"id": 2}));
+            changed.body = Some(json!({"id": 2}).into());
             let r = run(&m, &changed, json!({}));
             assert!(r.matches && r.updated && !r.is_new);
             assert!(!r.differences.is_empty());
@@ -1104,7 +1107,7 @@ mod tests {
                 .as_ref()
                 .and_then(Json::as_u64)
                 .map(|n| n as u16);
-            result.body = snap.body.clone();
+            result.body = snap.body.clone().map(crate::model::Body::from);
             let include = if snap.status.is_some() {
                 json!(["status", "body"])
             } else {
@@ -1149,7 +1152,7 @@ mod tests {
         std::fs::write(tmp.path().join("__snapshots__/tricky.snap.json"), &text).unwrap();
         let m = dir_mgr(tmp.path(), UpdateMode::All, false);
         let mut r = ExecutionResult::new(req(None, "tricky.yaml"), true);
-        r.body = Some(json!("changed"));
+        r.body = Some(json!("changed").into());
         m.compare_and_update("tricky.yaml", "string body", &r, &cfg(json!({})))
             .unwrap();
         let after: Json = serde_json::from_str(
@@ -1175,7 +1178,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let m = dir_mgr(tmp.path(), UpdateMode::None, false);
         let mut r = mock_result();
-        r.body = Some(Json::Null);
+        r.body = Some(Json::Null.into());
         run(&m, &r, json!({}));
         assert_eq!(m.get("api.yaml", "Req").unwrap().body, Some(Json::Null));
         assert!(run(&m, &r, json!({})).matches);

@@ -612,7 +612,7 @@ mod tests {
             true,
         );
         r.status = Some(200);
-        r.body = Some(body);
+        r.body = Some(body.into());
         r.metrics = Some(Metrics {
             duration: 42.0,
             ..Default::default()

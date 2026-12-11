@@ -215,7 +215,7 @@ mod tests {
             request.expect = serde_json::from_value(expect).ok();
             let mut r = ExecutionResult::new(request, false);
             r.status = Some(status);
-            r.body = Some(serde_json::json!({ "amount": amount }));
+            r.body = Some(serde_json::json!({ "amount": amount }).into());
             run.views.insert(index, ResultView::new(&r));
             run.ran.insert(index, text_hash(text));
         }

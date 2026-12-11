@@ -1,7 +1,9 @@
 //! Transport tests against the in-process `testkit::TestServer`.
 
 use super::*;
-use crate::model::{AuthConfig, ConnectionPoolConfig, FileAttachment, FormFieldValue, HeaderValue};
+use crate::model::{
+    AuthConfig, ConnectionPoolConfig, FileAttachment, FormFieldValue, HeaderValue, Json,
+};
 use indexmap::IndexMap;
 use serde_json::json;
 use std::path::PathBuf;

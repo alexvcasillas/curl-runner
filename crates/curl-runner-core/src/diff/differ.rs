@@ -526,7 +526,7 @@ mod tests {
             serde_json::from_value(json!({"url": "http://x", "name": name})).unwrap();
         let mut r = ExecutionResult::new(req, true);
         r.status = Some(200);
-        r.body = Some(body);
+        r.body = Some(body.into());
         r
     }
 

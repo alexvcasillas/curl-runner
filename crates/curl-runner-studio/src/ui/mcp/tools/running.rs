@@ -277,7 +277,7 @@ fn request_json(
         .iter()
         .map(|(k, v)| (k.clone(), json!(v)))
         .collect();
-    let (body, total_bytes) = body_json(result.body.as_ref());
+    let (body, total_bytes) = body_json(result.body.as_deref());
     json!({
         "file": shown(file),
         "index": index,

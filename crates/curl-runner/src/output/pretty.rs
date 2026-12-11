@@ -112,8 +112,8 @@ impl Logger {
                 .collect();
             nodes.push(TreeNode::section("Headers", children));
         }
-        if self.should_show_body() && truthy(r.body.as_ref()) {
-            let body = self.secrets(&format_json(r.body.as_ref().unwrap(), &self.cfg.format));
+        if self.should_show_body() && truthy(r.body.as_deref()) {
+            let body = self.secrets(&format_json(r.body.as_deref().unwrap(), &self.cfg.format));
             let lines: Vec<&str> = body.split('\n').collect();
             let max = if self.should_show_request_details() {
                 usize::MAX

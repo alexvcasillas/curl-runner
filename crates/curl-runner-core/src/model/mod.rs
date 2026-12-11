@@ -5,6 +5,7 @@
 //! unknown keys ignored (no `deny_unknown_fields`). String unions are kept as
 //! `String` because the TS runtime accepts any value.
 
+pub mod body;
 pub mod diff;
 pub mod execution;
 pub mod global;
@@ -12,6 +13,7 @@ pub mod profile;
 pub mod request;
 pub mod snapshot;
 
+pub use body::Body;
 pub use diff::*;
 pub use execution::*;
 pub use global::*;
@@ -45,8 +47,10 @@ pub(crate) mod serde_util {
 
     /// `Option<Json>` that keeps an explicit `null` as `Some(Json::Null)`
     /// (plain `Option` would collapse it to `None`); absent stays `None`.
-    pub fn keep_null<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Json>, D::Error> {
-        Json::deserialize(d).map(Some)
+    pub fn keep_null<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+        d: D,
+    ) -> Result<Option<T>, D::Error> {
+        T::deserialize(d).map(Some)
     }
 
     /// Coerce a JSON value to a JS-style number. Accepts numbers and numeric

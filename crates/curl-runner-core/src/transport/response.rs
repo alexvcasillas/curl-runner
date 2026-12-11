@@ -5,7 +5,7 @@ use super::{Collector, Response, TransportError};
 
 /// `CURLE_WRITE_ERROR`, what libcurl reports when the body write fails.
 const CURLE_WRITE_ERROR: u32 = 23;
-use crate::model::{HeaderBlock, HeaderValue, Headers, Json, Metrics};
+use crate::model::{Body, HeaderBlock, HeaderValue, Headers, Metrics};
 use curl::easy::Easy2;
 use std::time::Duration;
 
@@ -116,34 +116,10 @@ pub fn final_block(blocks: &[HeaderBlock]) -> Option<&HeaderBlock> {
     blocks.iter().rev().find(|b| b.status >= 200)
 }
 
-/// JS has one number type: whole floats become integers (`2.0` -> `2`).
-fn js_numbers(v: Json) -> Json {
-    match v {
-        Json::Number(n) if n.is_f64() => match n.as_f64() {
-            Some(f) if f.fract() == 0.0 && f.abs() < 9.007_199_254_740_992e15 => {
-                Json::from(f as i64)
-            }
-            _ => Json::Number(n),
-        },
-        Json::Array(a) => Json::Array(a.into_iter().map(js_numbers).collect()),
-        Json::Object(o) => Json::Object(o.into_iter().map(|(k, v)| (k, js_numbers(v))).collect()),
-        other => other,
-    }
-}
-
-/// Body as TS sees it: UTF-8 (lossy), trimmed, then `parseResponseBody`
-/// (JSON when the content type says so or it looks like JSON, else string).
-pub fn parse_body(bytes: &[u8], content_type: Option<&str>) -> Json {
-    let text = String::from_utf8_lossy(bytes);
-    let body = crate::jsval::trim(&text);
-    let json_ct = content_type.is_some_and(|ct| ct.contains("application/json"));
-    if !body.is_empty()
-        && (json_ct || body.starts_with('{') || body.starts_with('['))
-        && let Ok(v) = serde_json::from_str::<Json>(body)
-    {
-        return js_numbers(v);
-    }
-    Json::String(body.to_string())
+/// Body as TS sees it (see [`Body::from_bytes`]), parsed now.
+#[cfg(test)]
+pub fn parse_body(bytes: &[u8], content_type: Option<&str>) -> crate::model::Json {
+    Body::from_bytes(bytes.to_vec(), content_type).into_json()
 }
 
 /// 2xx/3xx.
@@ -178,7 +154,7 @@ pub fn finish(mut handle: Easy2<Collector>) -> Result<Response, TransportError> 
         size_download: handle.download_size().ok(),
     };
     let code = handle.response_code().unwrap_or(0);
-    let collector = handle.get_ref();
+    let collector = handle.get_mut();
     let (header_history, _) =
         parse_header_blocks(&String::from_utf8_lossy(collector.header_bytes()));
     let fin = final_block(&header_history);
@@ -191,7 +167,7 @@ pub fn finish(mut handle: Easy2<Collector>) -> Result<Response, TransportError> 
         HeaderValue::One(s) => Some(s.as_str()),
         HeaderValue::Many(vs) => vs.first().map(String::as_str),
     });
-    let body = parse_body(collector.body_bytes(), content_type);
+    let body = Body::from_bytes(collector.take_body(), content_type);
     Ok(Response {
         status,
         headers,
@@ -204,6 +180,7 @@ pub fn finish(mut handle: Easy2<Collector>) -> Result<Response, TransportError> 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::model::Json;
     use serde_json::json;
 
     fn one(s: &str) -> HeaderValue {

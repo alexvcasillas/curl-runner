@@ -41,8 +41,11 @@ impl Logger {
                 serde_json::to_value(h).unwrap_or_default(),
             );
         }
-        if self.should_show_body() && truthy(r.body.as_ref()) {
-            o.insert("body".into(), r.body.clone().unwrap_or_default());
+        if self.should_show_body() && truthy(r.body.as_deref()) {
+            o.insert(
+                "body".into(),
+                r.body.as_deref().cloned().unwrap_or_default(),
+            );
         }
         if let Some(e) = r.error.as_deref().filter(|e| !e.is_empty()) {
             o.insert("error".into(), json!(e));

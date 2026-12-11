@@ -1084,12 +1084,12 @@ fn parallel_burst_with_failures_terminates() {
 }
 
 #[test]
-fn complete_moves_the_response_and_keeps_it_only_for_store() {
+fn complete_moves_the_response_and_extracts_only_for_store() {
     let resp = || Response {
         status: 200,
         headers: Default::default(),
         header_history: vec![],
-        body: json!({ "id": 7 }),
+        body: json!({ "id": 7 }).into(),
         metrics: Default::default(),
     };
     let ex = exec(json!({}));
@@ -1098,10 +1098,10 @@ fn complete_moves_the_response_and_keeps_it_only_for_store() {
         ..Default::default()
     };
     let policy = retry::RetryPolicy::for_request(&plain);
-    let (r, kept) = ex.complete(&plain, &policy, Ok(resp()), Instant::now());
+    let (r, stored) = ex.complete(&plain, &policy, Ok(resp()), Instant::now());
     assert!(r.success);
-    assert_eq!(r.body, Some(json!({ "id": 7 })));
-    assert!(kept.is_none());
+    assert_eq!(r.body, Some(json!({ "id": 7 }).into()));
+    assert!(stored.is_none());
 
     let storing = RequestConfig {
         store: Some(
@@ -1111,18 +1111,49 @@ fn complete_moves_the_response_and_keeps_it_only_for_store() {
         ),
         ..plain.clone()
     };
-    let (r, kept) = ex.complete(&storing, &policy, Ok(resp()), Instant::now());
-    assert_eq!(r.body, Some(json!({ "id": 7 })));
-    assert_eq!(kept.unwrap().body, json!({ "id": 7 }));
+    let (r, stored) = ex.complete(&storing, &policy, Ok(resp()), Instant::now());
+    assert_eq!(r.body, Some(json!({ "id": 7 }).into()));
+    assert_eq!(stored.unwrap().get("id").map(String::as_str), Some("7"));
 
-    // A failed result never hands the response to the store.
+    // A failed result never feeds the store.
     let failing = RequestConfig {
         expect: Some(serde_json::from_value(json!({ "status": 201 })).unwrap()),
         ..storing
     };
-    let (r, kept) = ex.complete(&failing, &policy, Ok(resp()), Instant::now());
+    let (r, stored) = ex.complete(&failing, &policy, Ok(resp()), Instant::now());
     assert!(!r.success);
-    assert!(kept.is_none());
+    assert!(stored.is_none());
+}
+
+#[test]
+fn complete_parses_the_body_only_when_something_reads_it() {
+    let resp = || Response {
+        status: 200,
+        headers: Default::default(),
+        header_history: vec![],
+        body: crate::model::Body::from_bytes(br#"{"id":7.0}"#.to_vec(), None),
+        metrics: Default::default(),
+    };
+    let ex = exec(json!({}));
+    let plain = RequestConfig {
+        url: "http://x".into(),
+        ..Default::default()
+    };
+    let policy = retry::RetryPolicy::for_request(&plain);
+    let (r, _) = ex.complete(&plain, &policy, Ok(resp()), Instant::now());
+    let body = r.body.as_ref().unwrap();
+    assert!(!body.is_parsed());
+    assert_eq!(**body, json!({ "id": 7 }));
+
+    for read in [
+        json!({ "url": "http://x", "expect": { "body": { "id": 7 } } }),
+        json!({ "url": "http://x", "store": { "id": "body.id" } }),
+    ] {
+        let req: RequestConfig = serde_json::from_value(read.clone()).unwrap();
+        let (r, _) = ex.complete(&req, &policy, Ok(resp()), Instant::now());
+        assert!(r.success, "{read}");
+        assert!(r.body.as_ref().unwrap().is_parsed(), "{read}");
+    }
 }
 
 // ---------- default concurrency cap ----------

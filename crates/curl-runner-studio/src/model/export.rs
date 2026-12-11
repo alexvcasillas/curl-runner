@@ -284,7 +284,7 @@ mod tests {
         let ok = res("List charges", true, Some(200));
         let mut bad = res("Create <charge> & more", false, Some(500));
         bad.error = Some("boom with hunter2 \"quoted\"".into());
-        bad.body = Some(Json::String("body hunter2".into()));
+        bad.body = Some(Json::String("body hunter2".into()).into());
         let mut skip = res("Refund", false, None);
         skip.skipped = Some(true);
         create_summary(vec![ok, bad, skip], 4800.0)

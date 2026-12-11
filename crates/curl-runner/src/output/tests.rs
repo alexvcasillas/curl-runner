@@ -35,7 +35,7 @@ fn req(name: Option<&str>, url: &str) -> RequestConfig {
 fn make_result() -> ExecutionResult {
     let mut r = ExecutionResult::new(req(Some("Test"), "https://example.com"), true);
     r.status = Some(200);
-    r.body = Some(json!("{\"ok\":true}"));
+    r.body = Some(json!("{\"ok\":true}").into());
     let mut h = IndexMap::new();
     h.insert(
         "content-type".to_string(),
@@ -111,7 +111,7 @@ fn quiet_suppresses_raw_and_json_results_and_summaries() {
     for f in ["raw", "json"] {
         let l = quiet(f);
         let mut r = make_result();
-        r.body = Some(json!("{\"data\":\"value\"}"));
+        r.body = Some(json!("{\"data\":\"value\"}").into());
         let cap = run(|c| {
             l.log_request_complete(c, &r);
             l.log_summary(c, &summary(vec![make_result()]), false);
@@ -227,7 +227,7 @@ fn failing_result() -> ExecutionResult {
     let mut r = ExecutionResult::new(req(Some("Wrong status"), "http://h/status/404"), false);
     r.request.source_file = Some("dir/summary.yaml".into());
     r.status = Some(404);
-    r.body = Some(json!({"status": 404}));
+    r.body = Some(json!({"status": 404}).into());
     r.error = Some("Expected status 200, got 404".into());
     r.metrics = Some(Metrics {
         duration: 7.0,
@@ -273,7 +273,7 @@ fn detailed_layout_has_headers_and_metrics() {
 #[test]
 fn body_truncated_to_ten_lines_unless_verbose() {
     let mut r = make_result();
-    r.body = Some(json!({"a": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]}));
+    r.body = Some(json!({"a": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]}).into());
     let std = logger(out(|o| o.pretty_level = Some("standard".into())));
     let cap = run(|c| std.log_request_complete(c, &r));
     assert!(cap.stdout().contains("... (4 more lines)"));
@@ -360,7 +360,7 @@ fn printed_secrets_are_redacted() {
     );
     let mut r = make_result();
     r.request.url = "http://h/?k=s3cr3t-value".into();
-    r.body = Some(json!({"echo": "s3cr3t-value"}));
+    r.body = Some(json!({"echo": "s3cr3t-value"}).into());
     rep.on_command(1, &r.request, "curl http://h/?k=s3cr3t-value");
     rep.on_result(1, &r);
     let s = cap.stdout();
@@ -411,7 +411,7 @@ fn token_patterns_only_redacted_in_urls_and_commands() {
     );
     let mut r = make_result();
     r.request.url = "http://h/?token=abc123".into();
-    r.body = Some(json!({"echo": "token=abc123"}));
+    r.body = Some(json!({"echo": "token=abc123"}).into());
     r.error = Some("got token=abc123".into());
     rep.on_command(1, &r.request, "curl http://h/?token=abc123");
     rep.on_result(1, &r);

@@ -65,6 +65,11 @@ impl Collector {
         &self.body
     }
 
+    /// Move the body bytes out (leaves the collector's body empty).
+    pub fn take_body(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.body)
+    }
+
     /// curl creates the `-o` file even for an empty body. Errors land in
     /// `output_error`.
     pub(crate) fn ensure_output_file(&mut self) {

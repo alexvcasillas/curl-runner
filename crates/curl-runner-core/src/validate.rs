@@ -462,7 +462,7 @@ mod tests {
             status,
             headers: Headers::new(),
             header_history: vec![],
-            body: Json::Null,
+            body: Json::Null.into(),
             metrics: Metrics::default(),
         }
     }
@@ -475,7 +475,7 @@ mod tests {
     }
     fn resp_b(status: u16, body: Json) -> Response {
         Response {
-            body,
+            body: body.into(),
             ..resp(status)
         }
     }
