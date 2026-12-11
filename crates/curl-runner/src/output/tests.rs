@@ -421,3 +421,142 @@ fn token_patterns_only_redacted_in_urls_and_commands() {
     assert!(s.contains("\"echo\": \"token=abc123\""), "{s}");
     assert!(s.contains("got token=abc123"), "{s}");
 }
+
+// ---------- buffered stdout ----------
+
+/// Every `write` reaching a stream, tagged `o` (stdout) or `e` (stderr).
+#[derive(Clone, Default)]
+struct Writes(Arc<Mutex<Vec<Write1>>>);
+
+/// One `write`: stream tag and bytes.
+type Write1 = (char, Vec<u8>);
+
+struct Tap(char, Writes);
+impl Write for Tap {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        (self.1).0.lock().unwrap().push((self.0, buf.to_vec()));
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Writes {
+    fn count(&self) -> usize {
+        self.0.lock().unwrap().len()
+    }
+    fn bytes(&self, stream: char) -> Vec<u8> {
+        let w = self.0.lock().unwrap();
+        w.iter()
+            .filter(|(s, _)| *s == stream)
+            .flat_map(|(_, b)| b.clone())
+            .collect()
+    }
+    fn streams(&self) -> String {
+        self.0.lock().unwrap().iter().map(|(s, _)| *s).collect()
+    }
+}
+
+/// Console over a 64 KB buffer, like [`Console::buffered`].
+fn buffered(live: bool) -> (Console, Writes) {
+    let w = Writes::default();
+    let out = BufWriter::with_capacity(STDOUT_BUF, Tap('o', w.clone()));
+    let c = Console::with(Box::new(out), Box::new(Tap('e', w.clone())), false, live);
+    (c, w)
+}
+
+fn lines() -> Vec<String> {
+    (0..1000)
+        .map(|i| format!("  │  line {i} ✓ \x1b[32mok\x1b[0m"))
+        .collect()
+}
+
+#[test]
+fn buffered_console_writes_once_at_the_end_with_identical_bytes() {
+    let (mut c, w) = buffered(false);
+    let (mut plain, p) = {
+        let p = Writes::default();
+        (
+            Console::with(
+                Box::new(Tap('o', p.clone())),
+                Box::new(std::io::sink()),
+                true,
+                true,
+            ),
+            p,
+        )
+    };
+    for l in lines() {
+        c.out(&l);
+        plain.out(&l);
+    }
+    c.request_done();
+    assert_eq!(w.count(), 0, "nothing written before the end");
+    drop(c);
+    assert!(
+        w.count() <= 1 + lines().len() * 30 / STDOUT_BUF,
+        "{}",
+        w.count()
+    );
+    assert_eq!(w.bytes('o'), p.bytes('o'));
+    assert!(
+        p.count() >= lines().len(),
+        "line-flushed console writes per line"
+    );
+}
+
+#[test]
+fn buffered_console_flush_writes_everything() {
+    let (mut c, w) = buffered(false);
+    c.out("a");
+    c.out("b");
+    c.flush();
+    assert_eq!(w.bytes('o'), b"a\nb\n");
+}
+
+#[test]
+fn live_console_flushes_per_request() {
+    let (mut c, w) = buffered(true);
+    c.out("first");
+    assert_eq!(w.count(), 0);
+    c.request_done();
+    assert_eq!(w.bytes('o'), b"first\n");
+}
+
+#[test]
+fn stderr_lines_keep_their_place_after_pending_stdout() {
+    let (mut c, w) = buffered(false);
+    c.out("one");
+    c.out("two");
+    c.err("oops");
+    c.out("three");
+    drop(c);
+    assert_eq!(
+        w.streams().trim_start_matches('o').chars().next(),
+        Some('e')
+    );
+    assert_eq!(w.bytes('o'), b"one\ntwo\nthree\n");
+    let all: Vec<u8> =
+        w.0.lock()
+            .unwrap()
+            .iter()
+            .flat_map(|(_, b)| b.clone())
+            .collect();
+    assert_eq!(all, b"one\ntwo\noops\nthree\n");
+}
+
+#[test]
+fn reporter_flushes_each_result_on_a_terminal() {
+    let (c, w) = buffered(true);
+    let mut r = Reporter::new(c, None, false, Arc::default());
+    r.on_result(1, &make_result());
+    assert!(w.count() > 0);
+    assert!(!w.bytes('o').is_empty());
+}
+
+#[test]
+fn flush_stdout_is_safe_to_call_any_time() {
+    flush_stdout();
+    flush_stdout();
+}

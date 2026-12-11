@@ -21,5 +21,6 @@ mod wizard;
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let code = run::main(argv);
+    output::flush_stdout();
     std::process::exit(code);
 }

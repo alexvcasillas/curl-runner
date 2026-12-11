@@ -11,7 +11,7 @@
 use crate::args::{self, Command};
 use crate::colors;
 use crate::exit;
-use crate::output::{self, Console, Logger, OutCfg, Reporter};
+use crate::output::{self, Console, Logger, OutCfg, Reporter, flush_stdout};
 use crate::watch;
 use curl_runner_core::config::{self, CliOptions, ConfigMessage, ExecutionMode};
 use curl_runner_core::discover::find_yaml_files;
@@ -141,10 +141,12 @@ fn run_command(argv: Vec<String>) -> i32 {
             // Watch mode: TS exits 0 on SIGINT, silently, even mid-run (the
             // results file is written atomically, so nothing is truncated).
             if watching.load(Ordering::SeqCst) {
+                flush_stdout();
                 std::process::exit(0);
             }
             if interrupted.swap(true, Ordering::SeqCst) {
                 if !saving.load(Ordering::SeqCst) {
+                    flush_stdout();
                     std::process::exit(EXIT_INTERRUPTED);
                 }
                 return;
@@ -163,7 +165,7 @@ fn run_command(argv: Vec<String>) -> i32 {
         saving,
         watching,
     };
-    ctx.run(&parsed.options, quiet_pre, Console::stdio())
+    ctx.run(&parsed.options, quiet_pre, Console::buffered())
 }
 
 /// Watch mode: SIGTERM exits 0 like TS (`process.exit(0)`). Registered only
@@ -173,6 +175,7 @@ fn exit_on_sigterm() {
     if let Ok(mut signals) = signal_hook::iterator::Signals::new([signal_hook::consts::SIGTERM]) {
         std::thread::spawn(move || {
             if signals.forever().next().is_some() {
+                flush_stdout();
                 std::process::exit(0);
             }
         });
@@ -193,6 +196,7 @@ impl watch::Ui for WatchUi<'_> {
         use std::io::{IsTerminal, Write};
         // Like `console.clear()`: only a terminal is cleared.
         if std::io::stdout().is_terminal() {
+            flush_stdout();
             print!("\x1b[1;1H\x1b[0J");
             let _ = std::io::stdout().flush();
         }
@@ -328,7 +332,7 @@ impl RunCtx {
                 run,
                 redactor,
                 log,
-                Console::stdio(),
+                Console::buffered(),
             );
             Ok(())
         };

@@ -20,14 +20,58 @@ use curl_runner_core::model::{
     ExecutionResult, ExecutionSummary, GlobalConfig, OutputConfig, RequestConfig,
 };
 use curl_runner_core::security::redact::Redactor;
-use std::io::Write;
+use std::io::{BufWriter, Stdout, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 /// Where output goes: stdout (`console.log`) and stderr (`console.error`/`warn`).
+///
+/// Stdout goes through one process-wide buffer ([`flush_stdout`]), so every
+/// console shares its order. A [`Console::stdio`] console flushes after each
+/// line (interactive commands); a [`Console::buffered`] one only at request
+/// boundaries on a terminal, before stderr lines, on [`Console::flush`] and
+/// on drop.
 pub struct Console {
     out: Box<dyn Write + Send>,
     err: Box<dyn Write + Send>,
+    /// Flush stdout after every line.
+    line_flush: bool,
+    /// Flush stdout after every request (someone is watching).
+    live: bool,
+}
+
+/// Capacity of the shared stdout buffer.
+const STDOUT_BUF: usize = 64 * 1024;
+
+static STDOUT: LazyLock<Mutex<BufWriter<Stdout>>> =
+    LazyLock::new(|| Mutex::new(BufWriter::with_capacity(STDOUT_BUF, std::io::stdout())));
+
+fn stdout_buf() -> MutexGuard<'static, BufWriter<Stdout>> {
+    STDOUT.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Write everything buffered for stdout. Call before `process::exit` and
+/// before writing to stdout any other way. Never blocks on the buffer: a
+/// signal handler may run while another thread is mid-write.
+pub fn flush_stdout() {
+    if let Ok(mut b) = STDOUT.try_lock() {
+        let _ = b.flush();
+    }
+}
+
+/// Handle to the shared stdout buffer.
+struct SharedStdout;
+
+impl Write for SharedStdout {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        stdout_buf().write(buf)
+    }
+    fn write_all(&mut self, buf: &[u8]) -> std::io::Result<()> {
+        stdout_buf().write_all(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        stdout_buf().flush()
+    }
 }
 
 /// Captured output of a [`Console::capture`] console.
@@ -62,10 +106,39 @@ impl Write for SharedBuf {
 }
 
 impl Console {
+    /// Stdout flushed after every line: commands that prompt or wait.
     pub fn stdio() -> Self {
+        Self::with(
+            Box::new(SharedStdout),
+            Box::new(std::io::stderr()),
+            true,
+            true,
+        )
+    }
+
+    /// Stdout flushed per request only on a terminal: request runs.
+    pub fn buffered() -> Self {
+        use std::io::IsTerminal;
+        let live = std::io::stdout().is_terminal();
+        Self::with(
+            Box::new(SharedStdout),
+            Box::new(std::io::stderr()),
+            false,
+            live,
+        )
+    }
+
+    fn with(
+        out: Box<dyn Write + Send>,
+        err: Box<dyn Write + Send>,
+        line_flush: bool,
+        live: bool,
+    ) -> Self {
         Console {
-            out: Box::new(std::io::stdout()),
-            err: Box::new(std::io::stderr()),
+            out,
+            err,
+            line_flush,
+            live,
         }
     }
 
@@ -74,10 +147,12 @@ impl Console {
     pub fn capture() -> (Self, Captured) {
         let c = Captured::default();
         (
-            Console {
-                out: Box::new(SharedBuf(c.out.clone())),
-                err: Box::new(SharedBuf(c.err.clone())),
-            },
+            Self::with(
+                Box::new(SharedBuf(c.out.clone())),
+                Box::new(SharedBuf(c.err.clone())),
+                false,
+                false,
+            ),
             c,
         )
     }
@@ -85,16 +160,34 @@ impl Console {
     /// One `console.log` line (write errors such as a closed pipe are ignored).
     pub fn out(&mut self, line: &str) {
         let _ = writeln!(self.out, "{line}");
+        if self.line_flush {
+            let _ = self.out.flush();
+        }
     }
 
-    /// One `console.error` / `console.warn` line.
+    /// One `console.error` / `console.warn` line, after any pending stdout
+    /// so both streams keep their order on a shared terminal or file.
     pub fn err(&mut self, line: &str) {
+        let _ = self.out.flush();
         let _ = writeln!(self.err, "{line}");
+    }
+
+    /// A request finished: show it now when a terminal is watching.
+    pub fn request_done(&mut self) {
+        if self.live {
+            let _ = self.out.flush();
+        }
     }
 
     pub fn flush(&mut self) {
         let _ = self.out.flush();
         let _ = self.err.flush();
+    }
+}
+
+impl Drop for Console {
+    fn drop(&mut self) {
+        self.flush();
     }
 }
 
@@ -459,6 +552,7 @@ impl EventSink for Reporter {
         let max = req.retry.as_ref().and_then(|r| r.count).unwrap_or(0);
         let l = self.request_logger(req);
         l.log_retry(&mut self.console, attempt, max);
+        self.console.request_done();
     }
 
     fn on_result(&mut self, index: usize, result: &ExecutionResult) {
@@ -470,10 +564,11 @@ impl EventSink for Reporter {
                 index,
                 result.skip_reason.as_deref(),
             );
-            return;
+        } else {
+            let l = self.request_logger(&result.request);
+            l.log_request_complete(&mut self.console, result);
         }
-        let l = self.request_logger(&result.request);
-        l.log_request_complete(&mut self.console, result);
+        self.console.request_done();
     }
 
     fn on_stored(&mut self, values: &Store) {
@@ -483,6 +578,7 @@ impl EventSink for Reporter {
             let shown = if cut { format!("{prefix}...") } else { prefix };
             l.log_info(&mut self.console, &format!("Stored: {k} = \"{shown}\""));
         }
+        self.console.request_done();
     }
 
     fn on_stop(&mut self) {
