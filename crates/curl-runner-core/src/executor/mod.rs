@@ -273,9 +273,6 @@ impl Executor {
         {
             postprocess::apply_snapshot(&mut result, s);
         }
-        if let Some(b) = &mut result.body {
-            b.release_text();
-        }
         let ok = result.success;
         (result, stored.filter(|_| ok))
     }

@@ -9,13 +9,15 @@ use super::Json;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 use std::ops::{Deref, DerefMut};
-use std::sync::OnceLock;
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 /// A response body: JSON text awaiting its parse, or a settled value.
-/// Derefs to the [`Json`] value, parsing on first access.
+/// Derefs to the [`Json`] value, parsing on first access. Only one form is
+/// held at a time: the parse moves the text out, even through `&self`.
 pub struct Body {
-    /// Trimmed text that looks like JSON; empty once settled.
-    text: String,
+    /// Trimmed text that looks like JSON; empty once settled (or while the
+    /// first read parses it).
+    text: Mutex<String>,
     value: OnceLock<Json>,
 }
 
@@ -31,27 +33,35 @@ impl Body {
         let text = trim_owned(text);
         let json_ct = content_type.is_some_and(|ct| ct.contains("application/json"));
         if !text.is_empty() && (json_ct || text.starts_with('{') || text.starts_with('[')) {
-            Body {
-                text,
-                value: OnceLock::new(),
-            }
+            Body::lazy(text)
         } else {
             Body::from(Json::String(text))
         }
     }
 
-    /// The value, parsing the text on first call.
+    fn lazy(text: String) -> Self {
+        Body {
+            text: Mutex::new(text),
+            value: OnceLock::new(),
+        }
+    }
+
+    fn text(&self) -> MutexGuard<'_, String> {
+        self.text.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The value, parsing the text on first call (which frees the text).
     pub fn get(&self) -> &Json {
-        self.value.get_or_init(|| parse(&self.text))
+        self.value
+            .get_or_init(|| parse_owned(std::mem::take(&mut *self.text())))
     }
 
     /// The value for in-place edits, parsing first if needed.
     pub fn get_mut(&mut self) -> &mut Json {
         if self.value.get().is_none() {
-            let v = parse_owned(std::mem::take(&mut self.text));
-            self.value = OnceLock::from(v);
+            let text = self.text.get_mut().unwrap_or_else(PoisonError::into_inner);
+            self.value = OnceLock::from(parse_owned(std::mem::take(text)));
         }
-        self.text = String::new();
         self.value.get_mut().expect("set above")
     }
 
@@ -64,27 +74,25 @@ impl Body {
     pub fn into_json(mut self) -> Json {
         match self.value.take() {
             Some(v) => v,
-            None => parse_owned(std::mem::take(&mut self.text)),
+            None => parse_owned(std::mem::take(
+                self.text.get_mut().unwrap_or_else(PoisonError::into_inner),
+            )),
         }
     }
 
-    /// Drop the text once it has been parsed.
-    pub(crate) fn release_text(&mut self) {
-        if self.is_parsed() {
-            self.text = String::new();
-        }
+    /// Bytes of unparsed text still held.
+    #[cfg(test)]
+    fn held_text_len(&self) -> usize {
+        self.text().len()
     }
 }
 
-/// Trim JS whitespace in place, reusing the allocation when nothing leads.
+/// Trim JS whitespace in place, reusing the allocation.
 fn trim_owned(mut s: String) -> String {
-    let t = crate::jsval::trim(&s);
-    if t.len() == s.len() {
-        return s;
-    }
-    let start = t.as_ptr() as usize - s.as_ptr() as usize;
-    let end = start + t.len();
+    use crate::jsval::is_js_space;
+    let end = s.trim_end_matches(is_js_space).len();
     s.truncate(end);
+    let start = s.len() - s.trim_start_matches(is_js_space).len();
     s.drain(..start);
     s
 }
@@ -93,10 +101,6 @@ fn try_parse(text: &str) -> Option<Json> {
     let mut v = serde_json::from_str::<Json>(text).ok()?;
     js_numbers(&mut v);
     Some(v)
-}
-
-fn parse(text: &str) -> Json {
-    try_parse(text).unwrap_or_else(|| Json::String(text.to_owned()))
 }
 
 fn parse_owned(text: String) -> Json {
@@ -124,7 +128,7 @@ fn js_numbers(v: &mut Json) {
 impl From<Json> for Body {
     fn from(v: Json) -> Self {
         Body {
-            text: String::new(),
+            text: Mutex::default(),
             value: OnceLock::from(v),
         }
     }
@@ -145,12 +149,19 @@ impl DerefMut for Body {
 
 impl Clone for Body {
     fn clone(&self) -> Self {
+        if let Some(v) = self.value.get() {
+            return Body::from(v.clone());
+        }
+        let text = self.text();
         match self.value.get() {
             Some(v) => Body::from(v.clone()),
-            None => Body {
-                text: self.text.clone(),
-                value: OnceLock::new(),
-            },
+            // Empty unparsed text only while another read parses it (lazy
+            // bodies always have text): wait for that value.
+            None if text.is_empty() => {
+                drop(text);
+                Body::from(self.get().clone())
+            }
+            None => Body::lazy(text.clone()),
         }
     }
 }
@@ -239,12 +250,56 @@ mod tests {
     }
 
     #[test]
-    fn release_text_keeps_the_value() {
-        let mut b = body("{\"k\":true}", None);
-        b.release_text();
+    fn body_is_send_and_sync() {
+        fn check<T: Send + Sync>() {}
+        check::<Body>();
+    }
+
+    #[test]
+    fn a_shared_read_keeps_only_the_value() {
+        let b = body("{\"k\":true}", None);
+        assert!(b.held_text_len() > 0);
         assert_eq!(*b, json!({"k": true}));
-        b.release_text();
+        assert_eq!(b.held_text_len(), 0, "text freed once parsed");
         assert_eq!(b.clone().into_json(), json!({"k": true}));
+    }
+
+    #[test]
+    fn invalid_json_read_keeps_one_copy() {
+        let b = body("{oops", None);
+        assert_eq!(*b, json!("{oops"));
+        assert_eq!(b.held_text_len(), 0);
+    }
+
+    #[test]
+    fn concurrent_reads_and_clones_agree() {
+        let b = std::sync::Arc::new(body("[1,2.0,{\"a\":3}]", None));
+        let want = json!([1, 2, {"a": 3}]);
+        let threads: Vec<_> = (0..8)
+            .map(|i| {
+                let b = b.clone();
+                std::thread::spawn(move || {
+                    if i % 2 == 0 {
+                        b.get().clone()
+                    } else {
+                        (*b).clone().into_json()
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            assert_eq!(t.join().unwrap(), want);
+        }
+        assert_eq!(b.held_text_len(), 0);
+    }
+
+    #[test]
+    fn trims_js_whitespace_on_both_sides() {
+        assert_eq!(trim_owned("\u{feff}\u{a0} {} \n".into()), "{}");
+        assert_eq!(trim_owned("x \t".into()), "x");
+        assert_eq!(trim_owned("\u{2028}é".into()), "é");
+        assert_eq!(trim_owned("  ".into()), "");
+        assert_eq!(trim_owned("ok".into()), "ok");
     }
 
     #[test]
