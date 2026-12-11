@@ -29,3 +29,5 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 panic = "abort"
+# Cargo's release default, so the committed .wasm stays byte-identical.
+strip = "debuginfo"
