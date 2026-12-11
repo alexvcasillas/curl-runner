@@ -29,16 +29,14 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 ///
 /// Stdout goes through one process-wide buffer ([`flush_stdout`]), so every
 /// console shares its order. A [`Console::stdio`] console flushes after each
-/// line (interactive commands); a [`Console::buffered`] one only at request
-/// boundaries on a terminal, before stderr lines, on [`Console::flush`] and
-/// on drop.
+/// line (interactive commands); a [`Console::buffered`] one at request
+/// boundaries and headers ([`Console::request_done`]), before stderr lines,
+/// on [`Console::flush`] and on drop.
 pub struct Console {
     out: Box<dyn Write + Send>,
     err: Box<dyn Write + Send>,
     /// Flush stdout after every line.
     line_flush: bool,
-    /// Flush stdout after every request (someone is watching).
-    live: bool,
 }
 
 /// Capacity of the shared stdout buffer.
@@ -109,37 +107,20 @@ impl Write for SharedBuf {
 impl Console {
     /// Stdout flushed after every line: commands that prompt or wait.
     pub fn stdio() -> Self {
-        Self::with(
-            Box::new(SharedStdout),
-            Box::new(std::io::stderr()),
-            true,
-            true,
-        )
+        Self::with(Box::new(SharedStdout), Box::new(std::io::stderr()), true)
     }
 
-    /// Stdout flushed per request only on a terminal: request runs.
+    /// Stdout flushed per request (and header): request runs. Lines of one
+    /// request go out in one write, and CI logs or `| tee` still follow live.
     pub fn buffered() -> Self {
-        use std::io::IsTerminal;
-        let live = std::io::stdout().is_terminal();
-        Self::with(
-            Box::new(SharedStdout),
-            Box::new(std::io::stderr()),
-            false,
-            live,
-        )
+        Self::with(Box::new(SharedStdout), Box::new(std::io::stderr()), false)
     }
 
-    fn with(
-        out: Box<dyn Write + Send>,
-        err: Box<dyn Write + Send>,
-        line_flush: bool,
-        live: bool,
-    ) -> Self {
+    fn with(out: Box<dyn Write + Send>, err: Box<dyn Write + Send>, line_flush: bool) -> Self {
         Console {
             out,
             err,
             line_flush,
-            live,
         }
     }
 
@@ -151,7 +132,6 @@ impl Console {
             Self::with(
                 Box::new(SharedBuf(c.out.clone())),
                 Box::new(SharedBuf(c.err.clone())),
-                false,
                 false,
             ),
             c,
@@ -173,11 +153,9 @@ impl Console {
         let _ = writeln!(self.err, "{line}");
     }
 
-    /// A request finished: show it now when a terminal is watching.
+    /// A request finished or a header was printed: show it now.
     pub fn request_done(&mut self) {
-        if self.live {
-            let _ = self.out.flush();
-        }
+        let _ = self.out.flush();
     }
 
     pub fn flush(&mut self) {
@@ -594,6 +572,7 @@ impl EventSink for Reporter {
     fn on_stop(&mut self) {
         let l = self.global_logger();
         l.log_error(&mut self.console, "Stopping execution due to error");
+        self.console.request_done();
     }
 }
 

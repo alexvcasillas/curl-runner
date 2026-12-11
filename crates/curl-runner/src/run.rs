@@ -156,6 +156,7 @@ fn run_command(argv: Vec<String>) -> i32 {
             }
         });
     }
+    on_sigterm(watching.clone());
     let quiet_pre = argv.iter().any(|a| a == "--quiet" || a == "-q");
     let ctx = RunCtx {
         cwd,
@@ -168,22 +169,27 @@ fn run_command(argv: Vec<String>) -> i32 {
     ctx.run(&parsed.options, quiet_pre, Console::buffered())
 }
 
-/// Watch mode: SIGTERM exits 0 like TS (`process.exit(0)`). Registered only
-/// here, so SIGTERM keeps its default behavior in normal runs.
+/// SIGTERM: flush pending output, then in watch mode exit 0 like TS
+/// (`process.exit(0)`), otherwise die of the signal as without a handler.
 #[cfg(unix)]
-fn exit_on_sigterm() {
-    if let Ok(mut signals) = signal_hook::iterator::Signals::new([signal_hook::consts::SIGTERM]) {
+fn on_sigterm(watching: Arc<AtomicBool>) {
+    use signal_hook::consts::SIGTERM;
+    if let Ok(mut signals) = signal_hook::iterator::Signals::new([SIGTERM]) {
         std::thread::spawn(move || {
             if signals.forever().next().is_some() {
                 flush_stdout();
-                std::process::exit(0);
+                if watching.load(Ordering::SeqCst) {
+                    std::process::exit(0);
+                }
+                let _ = signal_hook::low_level::emulate_default_handler(SIGTERM);
+                std::process::exit(128 + SIGTERM);
             }
         });
     }
 }
 
 #[cfg(not(unix))]
-fn exit_on_sigterm() {}
+fn on_sigterm(_watching: Arc<AtomicBool>) {}
 
 /// Watch-mode output (TS `Logger` watch calls and `console.clear`).
 struct WatchUi<'a> {
@@ -309,7 +315,6 @@ impl RunCtx {
             clear: wc.clear != Some(false),
         };
         self.watching.store(true, Ordering::SeqCst);
-        exit_on_sigterm();
         let paths: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
         let env = |k: &str| std::env::var(k).ok();
         let mut first = Some(first);
@@ -488,6 +493,7 @@ impl RunCtx {
                 log.log_file_header(&mut rep.console, &file, reqs.len());
             }
             log.log_execution_start(&mut rep.console, reqs.len(), &mode);
+            rep.console.request_done();
             let s = ex.run(reqs, rep);
             log.log_summary(&mut rep.console, &s, false);
             if multi && i + 1 < n_groups && !quiet {

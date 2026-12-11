@@ -459,10 +459,10 @@ impl Writes {
 }
 
 /// Console over a 64 KB buffer, like [`Console::buffered`].
-fn buffered(live: bool) -> (Console, Writes) {
+fn buffered() -> (Console, Writes) {
     let w = Writes::default();
     let out = BufWriter::with_capacity(STDOUT_BUF, Tap('o', w.clone()));
-    let c = Console::with(Box::new(out), Box::new(Tap('e', w.clone())), false, live);
+    let c = Console::with(Box::new(out), Box::new(Tap('e', w.clone())), false);
     (c, w)
 }
 
@@ -473,15 +473,14 @@ fn lines() -> Vec<String> {
 }
 
 #[test]
-fn buffered_console_writes_once_at_the_end_with_identical_bytes() {
-    let (mut c, w) = buffered(false);
+fn buffered_console_writes_a_request_at_once_with_identical_bytes() {
+    let (mut c, w) = buffered();
     let (mut plain, p) = {
         let p = Writes::default();
         (
             Console::with(
                 Box::new(Tap('o', p.clone())),
                 Box::new(std::io::sink()),
-                true,
                 true,
             ),
             p,
@@ -491,9 +490,11 @@ fn buffered_console_writes_once_at_the_end_with_identical_bytes() {
         c.out(&l);
         plain.out(&l);
     }
+    assert_eq!(w.count(), 0, "nothing written within the request");
     c.request_done();
-    assert_eq!(w.count(), 0, "nothing written before the end");
+    let after_request = w.count();
     drop(c);
+    assert_eq!(w.count(), after_request, "the request flushed it all");
     assert!(
         w.count() <= 1 + lines().len() * 30 / STDOUT_BUF,
         "{}",
@@ -508,7 +509,7 @@ fn buffered_console_writes_once_at_the_end_with_identical_bytes() {
 
 #[test]
 fn buffered_console_flush_writes_everything() {
-    let (mut c, w) = buffered(false);
+    let (mut c, w) = buffered();
     c.out("a");
     c.out("b");
     c.flush();
@@ -516,8 +517,8 @@ fn buffered_console_flush_writes_everything() {
 }
 
 #[test]
-fn live_console_flushes_per_request() {
-    let (mut c, w) = buffered(true);
+fn buffered_console_flushes_per_request_without_a_terminal() {
+    let (mut c, w) = buffered();
     c.out("first");
     assert_eq!(w.count(), 0);
     c.request_done();
@@ -526,7 +527,7 @@ fn live_console_flushes_per_request() {
 
 #[test]
 fn stderr_lines_keep_their_place_after_pending_stdout() {
-    let (mut c, w) = buffered(false);
+    let (mut c, w) = buffered();
     c.out("one");
     c.out("two");
     c.err("oops");
@@ -547,8 +548,8 @@ fn stderr_lines_keep_their_place_after_pending_stdout() {
 }
 
 #[test]
-fn reporter_flushes_each_result_on_a_terminal() {
-    let (c, w) = buffered(true);
+fn reporter_flushes_each_result() {
+    let (c, w) = buffered();
     let mut r = Reporter::new(c, None, false, Arc::default());
     r.on_result(1, &make_result());
     assert!(w.count() > 0);

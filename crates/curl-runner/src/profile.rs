@@ -222,11 +222,13 @@ pub fn run(
             warmup,
             concurrency,
         );
+        console.request_done();
         let r = profile_request(&ex, p, cfg);
         if r.attempted == 0 && interrupted.load(Ordering::SeqCst) {
             break;
         }
         log.log_profile_result(console, &r, cfg.histogram.unwrap_or(false));
+        console.request_done();
         results.push(r);
     }
     if let Ok(mut s) = slot.lock() {
