@@ -627,7 +627,7 @@ fn load_failed_message(ctx: &EnvCtx, files: &[PathBuf], r: &mut Redactor, messag
             .filter(|(k, _)| is_secret(k, &ctx.marked_secret))
             .map(|(_, v)| v),
     );
-    r.redact(message)
+    r.redact(message).into_owned()
 }
 
 /// The files of `target`, relative to `root`, in run order.
@@ -703,7 +703,7 @@ impl EventSink for Sink {
             .clone()
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| req.url.clone());
-        let name = lock(&self.redactor).redact(&name);
+        let name = lock(&self.redactor).redact(&name).into_owned();
         self.send(RunEvent::RequestStarted {
             group: self.group,
             index: self.at(index),
@@ -712,7 +712,7 @@ impl EventSink for Sink {
     }
 
     fn on_command(&mut self, index: usize, _req: &RequestConfig, command: &str) {
-        let command = lock(&self.redactor).redact(command);
+        let command = lock(&self.redactor).redact(command).into_owned();
         self.send(RunEvent::Command {
             group: self.group,
             index: self.at(index),
@@ -730,7 +730,7 @@ impl EventSink for Sink {
         *self.attempts.entry(index).or_default() += 1;
         let mut outcome = outcome.clone();
         if let Some(e) = &mut outcome.error {
-            *e = lock(&self.redactor).redact(e);
+            lock(&self.redactor).redact_in_place(e);
         }
         self.send(RunEvent::Attempt {
             group: self.group,
@@ -798,8 +798,12 @@ fn redact_result(result: &mut ExecutionResult, r: &Redactor) {
         };
     }
     result.request = via_json!(result.request).unwrap_or_else(|| RequestConfig {
-        name: result.request.name.as_deref().map(|n| r.redact(n)),
-        url: r.redact(&result.request.url),
+        name: result
+            .request
+            .name
+            .as_deref()
+            .map(|n| r.redact(n).into_owned()),
+        url: r.redact(&result.request.url).into_owned(),
         method: result.request.method.clone(),
         source_file: result.request.source_file.clone(),
         ..Default::default()
@@ -817,7 +821,7 @@ fn redact_result(result: &mut ExecutionResult, r: &Redactor) {
         .into_iter()
         .flatten()
     {
-        *s = r.redact(s);
+        r.redact_in_place(s);
     }
     if let Some(s) = result.snapshot_result.take() {
         result.snapshot_result = via_json!(s);
@@ -830,15 +834,15 @@ fn redact_result(result: &mut ExecutionResult, r: &Redactor) {
 fn redact_headers(headers: &mut Headers, r: &Redactor) {
     for v in headers.values_mut() {
         match v {
-            HeaderValue::One(s) => *s = r.redact(s),
-            HeaderValue::Many(all) => all.iter_mut().for_each(|s| *s = r.redact(s)),
+            HeaderValue::One(s) => r.redact_in_place(s),
+            HeaderValue::Many(all) => all.iter_mut().for_each(|s| r.redact_in_place(s)),
         }
     }
 }
 
 fn redact_json(v: &mut Json, r: &Redactor) {
     match v {
-        Json::String(s) => *s = r.redact(s),
+        Json::String(s) => r.redact_in_place(s),
         Json::Array(items) => items.iter_mut().for_each(|v| redact_json(v, r)),
         Json::Object(map) => map.values_mut().for_each(|v| redact_json(v, r)),
         _ => {}

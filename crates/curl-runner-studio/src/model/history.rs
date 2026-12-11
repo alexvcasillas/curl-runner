@@ -246,11 +246,11 @@ pub fn entry_from_outcome(
 
 /// Redact first (a secret must not straddle the cut), then cap.
 fn stored_body(body: &Json, redactor: &Redactor) -> String {
-    let text = match body {
+    let mut text = match body {
         Json::String(s) => s.clone(),
         other => serde_json::to_string(other).unwrap_or_default(),
     };
-    let mut text = redactor.redact(&text);
+    redactor.redact_in_place(&mut text);
     if text.len() > BODY_CAP {
         let mut end = BODY_CAP;
         while !text.is_char_boundary(end) {

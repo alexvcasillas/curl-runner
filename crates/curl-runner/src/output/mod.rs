@@ -20,6 +20,7 @@ use curl_runner_core::model::{
     ExecutionResult, ExecutionSummary, GlobalConfig, OutputConfig, RequestConfig,
 };
 use curl_runner_core::security::redact::Redactor;
+use std::borrow::Cow;
 use std::io::{BufWriter, Stdout, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
@@ -266,20 +267,20 @@ impl Logger {
 
     /// Full redaction (explicit secrets + built-in token patterns): only
     /// where TS redacts, i.e. request URLs and curl commands.
-    fn redact(&self, text: &str) -> String {
+    fn redact<'a>(&self, text: &'a str) -> Cow<'a, str> {
         match self.redactor.as_ref().and_then(|r| r.lock().ok()) {
             Some(r) => r.redact(text),
-            None => text.to_string(),
+            None => Cow::Borrowed(text),
         }
     }
 
     /// Explicit secrets only (`SECRET_*` values, registered request
     /// secrets): everything else that is printed. Token-like strings stay
     /// visible so CI output remains debuggable.
-    fn secrets(&self, text: &str) -> String {
+    fn secrets<'a>(&self, text: &'a str) -> Cow<'a, str> {
         match self.redactor.as_ref().and_then(|r| r.lock().ok()) {
             Some(r) => r.redact_secrets(text),
-            None => text.to_string(),
+            None => Cow::Borrowed(text),
         }
     }
 

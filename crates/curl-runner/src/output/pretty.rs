@@ -113,7 +113,8 @@ impl Logger {
             nodes.push(TreeNode::section("Headers", children));
         }
         if self.should_show_body() && truthy(r.body.as_deref()) {
-            let body = self.secrets(&format_json(r.body.as_deref().unwrap(), &self.cfg.format));
+            let text = format_json(r.body.as_deref().unwrap(), &self.cfg.format);
+            let body = self.secrets(&text);
             let lines: Vec<&str> = body.split('\n').collect();
             let max = if self.should_show_request_details() {
                 usize::MAX
@@ -167,7 +168,7 @@ impl Logger {
         }
         if let Some(s) = &r.snapshot_result {
             c.out("");
-            let redact = |t: &str| self.secrets(t);
+            let redact = |t: &str| self.secrets(t).into_owned();
             let name = non_empty(r.request.name.as_deref()).unwrap_or("Request");
             c.out(&SnapshotFormatter::new(self.color, &redact).format_result(name, s));
         }
@@ -292,7 +293,7 @@ impl Logger {
     ) {
         let name = match non_empty(req.name.as_deref()) {
             Some(n) => self.secrets(n),
-            None => format!("Request {index}"),
+            None => format!("Request {index}").into(),
         };
         c.out(&format!(
             "{} {} {}",

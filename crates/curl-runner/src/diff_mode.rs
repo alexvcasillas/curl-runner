@@ -40,7 +40,7 @@ pub fn handle_diff_mode(
     redactor: &Arc<Mutex<Redactor>>,
 ) -> Result<(), String> {
     let redact = |s: &str| match redactor.lock() {
-        Ok(r) => r.redact_secrets(s),
+        Ok(r) => r.redact_secrets(s).into_owned(),
         Err(_) => s.to_string(),
     };
     let orch = DiffOrchestrator::new(Some(dc), cwd);
