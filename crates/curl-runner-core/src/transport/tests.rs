@@ -839,3 +839,29 @@ fn supported_protocols_are_computed_once() {
     assert!(a.iter().any(|p| p == "http") && a.iter().any(|p| p == "https"));
     assert!(a.iter().all(|p| *p == p.to_ascii_lowercase()));
 }
+
+#[test]
+fn body_is_serialised_once_per_build_and_once_per_command() {
+    let mut r = req("http://127.0.0.1:1/".into());
+    r.method = Some("POST".into());
+    r.body = Some(json!({ "a": [1, 2], "b": { "c": "d" } }));
+    let count = |f: &dyn Fn()| {
+        easy::PAYLOADS.with(|n| n.set(0));
+        f();
+        easy::PAYLOADS.with(|n| n.get())
+    };
+    let g = GlobalConfig::default();
+    assert_eq!(count(&|| drop(build_easy(&r, &g, &root()).unwrap())), 1);
+    assert_eq!(count(&|| drop(to_curl_command(&r, &g))), 1);
+    let cmd = to_curl_command(&r, &g);
+    assert!(cmd.contains("--data-raw") && cmd.contains("Content-Type: application/json"));
+}
+
+#[test]
+fn build_checked_leaves_the_guard_to_the_caller() {
+    // The executor guards once per request; per-attempt builds skip it.
+    let g = GlobalConfig::default();
+    let r = req("ftp://x/".into());
+    assert!(build_easy(&r, &g, &root()).is_err());
+    assert!(easy::build_checked(&r, &g, &root()).is_ok());
+}

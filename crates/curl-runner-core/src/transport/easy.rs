@@ -146,9 +146,17 @@ pub(crate) fn request_url(req: &RequestConfig) -> String {
     url
 }
 
+#[cfg(test)]
+thread_local! {
+    /// [`body_payload`] calls on this thread (tests count serialisations).
+    pub(crate) static PAYLOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Body to send: TS `if (config.body)` (null/false/0/"" send nothing);
 /// strings verbatim, anything else `JSON.stringify`. Never used with formData.
 pub(crate) fn body_payload(req: &RequestConfig) -> Option<String> {
+    #[cfg(test)]
+    PAYLOADS.with(|n| n.set(n.get() + 1));
     if req.form_data.is_some() {
         return None;
     }
@@ -186,25 +194,26 @@ pub(crate) fn bearer_line(req: &RequestConfig) -> Option<String> {
     Some(format!("Authorization: Bearer {t}"))
 }
 
-/// Auto `Content-Type: application/json` when a body is sent and the exact
-/// `Content-Type` key is absent or empty (TS check is case-sensitive).
-pub(crate) fn needs_json_content_type(req: &RequestConfig) -> bool {
+/// Auto `Content-Type: application/json` when a body is sent (`has_body`,
+/// i.e. [`body_payload`] is `Some`) and the exact `Content-Type` key is
+/// absent or empty (TS check is case-sensitive).
+pub(crate) fn needs_json_content_type(req: &RequestConfig, has_body: bool) -> bool {
     let has_ct = req
         .headers
         .as_ref()
         .and_then(|h| h.get("Content-Type"))
         .is_some_and(|v| !v.is_empty());
-    !has_ct && body_payload(req).is_some()
+    !has_ct && has_body
 }
 
 pub(crate) const JSON_CONTENT_TYPE: &str = "Content-Type: application/json";
 
 /// Request header lines in TS order: user headers, bearer auth, auto
 /// Content-Type.
-pub(crate) fn header_lines(req: &RequestConfig) -> Vec<String> {
+pub(crate) fn header_lines(req: &RequestConfig, has_body: bool) -> Vec<String> {
     let mut lines = user_header_lines(req);
     lines.extend(bearer_line(req));
-    if needs_json_content_type(req) {
+    if needs_json_content_type(req, has_body) {
         lines.push(JSON_CONTENT_TYPE.to_string());
     }
     lines
@@ -340,6 +349,17 @@ pub fn build_easy(
     // Guards run before any filesystem or network access (TS order: paths,
     // then URL protocol).
     security::check_request(req, global, cwd).map_err(guard_err)?;
+    build_checked(req, global, cwd)
+}
+
+/// [`build_easy`] for a request that already passed
+/// `security::check_request` (the executor guards once per request, not per
+/// attempt).
+pub(crate) fn build_checked(
+    req: &RequestConfig,
+    global: &GlobalConfig,
+    cwd: &Path,
+) -> Result<Easy2<Collector>, TransportError> {
     let allow = security::allow_paths(global);
     let output = match non_empty(&req.output) {
         Some(o) => Some(path_guard::resolve_safe(o, cwd, cwd, allow).map_err(guard_err)?),
@@ -357,8 +377,9 @@ pub fn build_easy(
     easy.useragent(&format!("curl/{}", curl::Version::get().version()))
         .map_err(cv)?;
 
+    let body = body_payload(req);
     let mut list = List::new();
-    for line in header_lines(req) {
+    for line in header_lines(req, body.is_some()) {
         list.append(&line).map_err(cv)?;
     }
     easy.http_headers(list).map_err(cv)?;
@@ -372,7 +393,7 @@ pub fn build_easy(
         if !fields.is_empty() {
             easy.httppost(build_form(fields, cwd, allow)?).map_err(cv)?;
         }
-    } else if let Some(body) = body_payload(req) {
+    } else if let Some(body) = body {
         easy.post_fields_copy(body.as_bytes()).map_err(cv)?;
     }
 

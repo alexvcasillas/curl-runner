@@ -57,7 +57,7 @@ pub fn build_args(req: &RequestConfig, global: &GlobalConfig) -> (Vec<String>, S
         }
     } else if let Some(body) = body_payload(req) {
         push(&["--data-raw", &body]);
-        if needs_json_content_type(req) {
+        if needs_json_content_type(req, true) {
             push(&["-H", JSON_CONTENT_TYPE]);
         }
     }

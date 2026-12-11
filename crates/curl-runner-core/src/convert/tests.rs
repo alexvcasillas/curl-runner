@@ -286,7 +286,8 @@ fn sent_headers(cmd: &str) -> Vec<String> {
         .unwrap()
         .output;
     let parsed = crate::parser::load_str(&yaml, "convert.yaml").unwrap();
-    crate::transport::easy::header_lines(&parsed.requests[0])
+    let req = &parsed.requests[0];
+    crate::transport::easy::header_lines(req, crate::transport::easy::body_payload(req).is_some())
 }
 
 #[cfg(feature = "transport")]

@@ -161,7 +161,7 @@ impl Runner<'_> {
     /// request (no retry); an add failure counts as a failed attempt.
     fn add(&mut self, i: usize) {
         let l = &self.live[&i];
-        let easy = match transport::build_easy(&l.req, &self.ex.global, &self.ex.cwd) {
+        let easy = match transport::easy::build_checked(&l.req, &self.ex.global, &self.ex.cwd) {
             Ok(e) => e,
             Err(e) => {
                 let l = self.live.remove(&i).expect("live entry");
@@ -341,7 +341,7 @@ pub(super) fn send_one(
     multi: &Multi,
     req: &RequestConfig,
 ) -> Result<Attempt, NoAttempt> {
-    let easy = match transport::build_easy(req, &ex.global, &ex.cwd) {
+    let easy = match transport::easy::build_checked(req, &ex.global, &ex.cwd) {
         Ok(e) => e,
         Err(e) => return Err(Some(e)),
     };

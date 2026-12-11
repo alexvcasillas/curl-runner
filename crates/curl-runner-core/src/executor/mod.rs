@@ -176,12 +176,10 @@ impl Executor {
                 let env: EnvLookup = &*self.env;
                 interpolate::interpolate_request_json(raw, &InterpCtx::new(&vars, Some(store), env))
             }
-            None => {
-                serde_path_to_error::deserialize(raw.clone()).map_err(|e| ParseError::Invalid {
-                    field: e.path().to_string(),
-                    message: e.inner().to_string(),
-                })
-            }
+            None => serde_path_to_error::deserialize(raw).map_err(|e| ParseError::Invalid {
+                field: e.path().to_string(),
+                message: e.inner().to_string(),
+            }),
         };
         res.map_err(|e| e.to_string())
     }
@@ -205,11 +203,13 @@ impl Executor {
         if let Err(e) = security::check_request(req, &self.global, &self.cwd) {
             return Some(failed(req, e.message, start));
         }
-        sink.on_command(index, req, &transport::to_curl_command(req, &self.global));
+        if sink.wants_command(index, req) {
+            sink.on_command(index, req, &transport::to_curl_command(req, &self.global));
+        }
         if self.dry_run() {
             // Missing formData files fail in dry-run too (TS checks them
             // first); building the handle checks them without I/O side effects.
-            if let Err(e) = transport::build_easy(req, &self.global, &self.cwd) {
+            if let Err(e) = transport::easy::build_checked(req, &self.global, &self.cwd) {
                 return Some(failed(req, e.message, start));
             }
             let mut r = ExecutionResult::new(req.clone(), true);

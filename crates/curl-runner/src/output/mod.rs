@@ -343,8 +343,13 @@ impl Logger {
         }
     }
 
+    /// Whether [`Logger::log_command`] prints anything.
+    pub fn shows_command(&self) -> bool {
+        self.cfg.dry_run || self.should_show_request_details()
+    }
+
     pub fn log_command(&self, c: &mut Console, command: &str) {
-        if self.cfg.dry_run || self.should_show_request_details() {
+        if self.shows_command() {
             c.out(&self.color("  Command:", Color::Dim));
             c.out(&self.color(&format!("    {}", self.redact(command)), Color::Dim));
         }
@@ -544,6 +549,10 @@ impl Reporter {
 }
 
 impl EventSink for Reporter {
+    fn wants_command(&mut self, _index: usize, req: &RequestConfig) -> bool {
+        self.request_logger(req).shows_command()
+    }
+
     fn on_command(&mut self, _index: usize, req: &RequestConfig, command: &str) {
         let l = self.request_logger(req);
         l.log_command(&mut self.console, command);

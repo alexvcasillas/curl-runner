@@ -588,6 +588,35 @@ fn dry_run_does_not_send_and_emits_command() {
 }
 
 #[test]
+fn command_is_built_only_for_sinks_that_want_it() {
+    struct NoCommand(Rec);
+    impl EventSink for NoCommand {
+        fn wants_command(&mut self, _index: usize, _req: &RequestConfig) -> bool {
+            false
+        }
+        fn on_command(&mut self, i: usize, req: &RequestConfig, command: &str) {
+            self.0.on_command(i, req, command);
+        }
+        fn on_result(&mut self, i: usize, r: &ExecutionResult) {
+            self.0.on_result(i, r);
+        }
+    }
+    for mode in both() {
+        let ex = exec(json!({ "execution": mode, "dryRun": true }));
+        let mut sink = NoCommand(Rec::default());
+        let s = ex.run(
+            vec![prep(
+                json!({ "url": "http://127.0.0.1:1/a", "body": { "x": 1 } }),
+            )],
+            &mut sink,
+        );
+        assert_eq!(s.successful, 1, "{mode}");
+        assert!(sink.0.commands.is_empty(), "{mode}");
+        assert_eq!(sink.0.results.len(), 1, "{mode}");
+    }
+}
+
+#[test]
 fn dry_run_preserves_request_and_methods() {
     let ex = exec(json!({ "dryRun": true }));
     let methods = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"];

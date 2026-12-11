@@ -395,11 +395,11 @@ impl RunCtx {
         let groups = group_by_file(files, run.requests);
         let mut reporter =
             Reporter::new(console, global.output.clone(), self.color, redactor.clone());
-        let summary = self.execute(&groups, &global, run.dotenv, redactor, &mut reporter, log);
+        let mut summary = self.execute(groups, &global, run.dotenv, redactor, &mut reporter, log);
         // One results file for the whole run (also after Ctrl-C).
         let save_log = reporter.global_logger();
         self.saving.store(true, Ordering::SeqCst);
-        self.save(&summary, &global, redactor, &mut reporter, &save_log);
+        self.save(&mut summary, &global, redactor, &mut reporter, &save_log);
         self.saving.store(false, Ordering::SeqCst);
 
         // TS handleDiffMode runs after the results file is written (the
@@ -446,7 +446,7 @@ impl RunCtx {
     /// no equivalent on purpose; embedders should mirror this.
     fn execute(
         &self,
-        groups: &[(String, Vec<PreparedRequest>)],
+        groups: Vec<(String, Vec<PreparedRequest>)>,
         global: &GlobalConfig,
         dotenv: indexmap::IndexMap<String, String>,
         redactor: &Arc<Mutex<Redactor>>,
@@ -462,7 +462,8 @@ impl RunCtx {
         let mut all = Vec::new();
         let mut duration = 0.0;
         let mut single = None;
-        for (i, (file, reqs)) in groups.iter().enumerate() {
+        let n_groups = groups.len();
+        for (i, (file, reqs)) in groups.into_iter().enumerate() {
             if self.interrupted.load(Ordering::SeqCst) {
                 break;
             }
@@ -484,12 +485,12 @@ impl RunCtx {
             }
             let log = rep.global_logger();
             if multi {
-                log.log_file_header(&mut rep.console, file, reqs.len());
+                log.log_file_header(&mut rep.console, &file, reqs.len());
             }
             log.log_execution_start(&mut rep.console, reqs.len(), &mode);
-            let s = ex.run(reqs.clone(), rep);
+            let s = ex.run(reqs, rep);
             log.log_summary(&mut rep.console, &s, false);
-            if multi && i + 1 < groups.len() && !quiet {
+            if multi && i + 1 < n_groups && !quiet {
                 rep.console.out("");
             }
             duration += s.duration;
@@ -514,7 +515,7 @@ impl RunCtx {
 
     fn save(
         &self,
-        s: &ExecutionSummary,
+        s: &mut ExecutionSummary,
         global: &GlobalConfig,
         redactor: &Arc<Mutex<Redactor>>,
         rep: &mut Reporter,
@@ -528,8 +529,8 @@ impl RunCtx {
             return;
         }
         let r = redactor.lock().map(|r| r.clone()).unwrap_or_default();
-        let s = with_file_source_output(s);
-        match output::save_summary(&s, global, &self.cwd, &r) {
+        let saved = with_file_source_output(s, |s| output::save_summary(s, global, &self.cwd, &r));
+        match saved {
             Ok(Some(_)) => {
                 let file = global
                     .output
@@ -569,11 +570,15 @@ fn env_redactor(
 /// The saved summary carries each request's `sourceOutputConfig` as TS
 /// does: the file's own `global.output` (`{}` when absent). In Rust that
 /// field also holds the CLI/env output overrides (precedence fix), which
-/// must not leak into the results file.
-fn with_file_source_output(s: &ExecutionSummary) -> ExecutionSummary {
+/// must not leak into the results file. Swaps those in for `f`, then puts
+/// the originals back (no copy of the results).
+fn with_file_source_output<T>(
+    s: &mut ExecutionSummary,
+    f: impl FnOnce(&ExecutionSummary) -> T,
+) -> T {
     let mut by_file: std::collections::HashMap<String, OutputConfig> = Default::default();
-    let mut s = s.clone();
-    for r in &mut s.results {
+    let mut swapped: Vec<(usize, Option<OutputConfig>)> = Vec::new();
+    for (i, r) in s.results.iter_mut().enumerate() {
         let (Some(_), Some(file)) = (&r.request.source_output_config, &r.request.source_file)
         else {
             continue;
@@ -588,20 +593,24 @@ fn with_file_source_output(s: &ExecutionSummary) -> ExecutionSummary {
                     .unwrap_or_default()
             })
             .clone();
-        r.request.source_output_config = Some(output);
+        swapped.push((i, r.request.source_output_config.replace(output)));
     }
-    s
+    let out = f(s);
+    for (i, orig) in swapped {
+        s.results[i].request.source_output_config = orig;
+    }
+    out
 }
 
 /// Register the inline secrets of every request that types after file-level
 /// interpolation (raw requests whose typed fields still hold `${store.x}`
 /// are skipped here; the executor registers them once resolved).
 fn register_all_request_secrets(r: &mut Redactor, requests: &[PreparedRequest]) {
-    let typed: Vec<RequestConfig> = requests
-        .iter()
-        .filter_map(|p| serde_json::from_value(p.raw.clone()).ok())
-        .collect();
-    r.register_request_secrets(&typed);
+    for p in requests {
+        if let Ok(req) = <RequestConfig as serde::Deserialize>::deserialize(&p.raw) {
+            r.register_request_secrets(std::slice::from_ref(&req));
+        }
+    }
 }
 
 /// Requests per discovered file, in file order (files with no requests
@@ -661,5 +670,63 @@ mod tests {
             env_redactor(&off, &global, &dot).redact("abc123xyz"),
             "abc123xyz"
         );
+    }
+
+    #[test]
+    fn saved_source_output_is_the_files_own_and_restored_after() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.yaml");
+        std::fs::write(
+            &file,
+            "global:\n  output:\n    showBody: true\nrequest:\n  url: x\n",
+        )
+        .unwrap();
+        let overrides = OutputConfig {
+            verbose: Some(true),
+            ..Default::default()
+        };
+        let mut r = curl_runner_core::model::ExecutionResult::new(
+            RequestConfig {
+                url: "x".into(),
+                source_file: Some(file.to_string_lossy().into_owned()),
+                source_output_config: Some(overrides.clone()),
+                ..Default::default()
+            },
+            true,
+        );
+        r.body = Some(json!({"big": "body"}).into());
+        let untouched =
+            curl_runner_core::model::ExecutionResult::new(RequestConfig::default(), true);
+        let mut s = create_summary(vec![r, untouched], 1.0);
+        let seen = with_file_source_output(&mut s, |s| {
+            s.results
+                .iter()
+                .map(|r| r.request.source_output_config.clone())
+                .collect::<Vec<_>>()
+        });
+        let own = OutputConfig {
+            show_body: Some(true),
+            ..Default::default()
+        };
+        assert_eq!(seen, [Some(own), None]);
+        assert_eq!(s.results[0].request.source_output_config, Some(overrides));
+        assert_eq!(s.results[1].request.source_output_config, None);
+    }
+
+    #[test]
+    fn registers_secrets_of_requests_that_type() {
+        let mut r = Redactor::default();
+        let reqs = [
+            PreparedRequest {
+                raw: json!({"url": "x", "auth": {"type": "bearer", "token": "tok-one"}}),
+            },
+            // `timeout` still holds a store reference: does not type yet.
+            PreparedRequest {
+                raw: json!({"url": "x", "timeout": "${store.t}",
+                    "auth": {"type": "bearer", "token": "tok-two"}}),
+            },
+        ];
+        register_all_request_secrets(&mut r, &reqs);
+        assert_eq!(r.redact_secrets("tok-one tok-two"), "[REDACTED] tok-two");
     }
 }
