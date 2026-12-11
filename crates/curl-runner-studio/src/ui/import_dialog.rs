@@ -167,6 +167,19 @@ impl ImportTab {
     }
 }
 
+/// What the MCP `import` tool imports: pasted curl commands, or a Postman
+/// collection read with [`read_postman`].
+pub(super) enum ToolSource {
+    Curl(String),
+    Postman(PathBuf, (ImportTab, Result<Import, PickError>)),
+}
+
+/// The Postman collection at `path`, read and converted as the Postman
+/// tab's picker does; off the UI thread, for the MCP tool.
+pub(super) fn read_postman(path: &Path) -> (ImportTab, Result<Import, PickError>) {
+    read_pick(path, ImportTab::Postman, false)
+}
+
 /// A file tab's pick: the file, and what it converts to.
 pub(super) type FilePick = Option<(PathBuf, Result<Import, PickError>)>;
 
@@ -222,6 +235,9 @@ pub struct ImportDialog {
     held: HashMap<String, String>,
     /// Save the extracted secret values to the Keychain on Import.
     pub(super) save_secrets: bool,
+    /// The target folder the MCP tool set (it may have no requests yet,
+    /// so the select doesn't list it); `None`: the select's.
+    folder_pin: Option<PathBuf>,
     /// Tests: writing fails from this file on.
     #[cfg(test)]
     pub(super) fail_after: Option<usize>,
@@ -353,6 +369,7 @@ impl ImportDialog {
             env,
             held: HashMap::new(),
             save_secrets: true,
+            folder_pin: None,
             #[cfg(test)]
             fail_after: None,
             _subscriptions: subscriptions,
@@ -373,6 +390,9 @@ impl ImportDialog {
 
     /// The folder picked under the target root (`""`: the root itself).
     fn target_folder(&self, cx: &App) -> PathBuf {
+        if let Some(folder) = &self.folder_pin {
+            return folder.clone();
+        }
         let Some(select) = &self.folder else {
             return PathBuf::new();
         };
@@ -620,12 +640,26 @@ impl ImportDialog {
             window.close_dialog(cx);
             return;
         }
+        // The dialog shows why; nothing else to do here.
+        let _ = self.write_and_follow_up(true, window, cx);
+    }
+
+    /// Import's work: writes the files and has the workspace open what was
+    /// imported; `shown`, the dialog closes once a curl or folder import
+    /// is done (the MCP tool's dialog is never shown). The error is the
+    /// one the dialog shows.
+    fn write_and_follow_up(
+        &mut self,
+        shown: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         let written = match self.write(window, cx) {
             Ok(w) => w,
             Err(e) => {
-                self.error = Some(e);
+                self.error = Some(e.clone());
                 cx.notify();
-                return;
+                return Err(e);
             }
         };
         let opened = self.root.is_none();
@@ -633,7 +667,8 @@ impl ImportDialog {
         match &written.error {
             // A file import's summary stays up in the dialog.
             None if self.tab.file_source().is_some() => cx.notify(),
-            None => window.close_dialog(cx),
+            None if shown => window.close_dialog(cx),
+            None => {}
             Some(e) => {
                 self.error = Some(e.clone());
                 if opened && wrote_any {
@@ -654,6 +689,7 @@ impl ImportDialog {
                 secrets: written.secrets,
                 secret_names: written.secret_names,
                 save_secrets: self.save_secrets,
+                focus: shown || !window.has_active_dialog(cx),
             };
             self.ws
                 .update(cx, |ws, cx| ws.imported(imported, window, cx))
@@ -663,6 +699,34 @@ impl ImportDialog {
             self.retarget(cx);
             self.replan(cx);
         }
+        written.error.map_or(Ok(()), Err)
+    }
+
+    /// The MCP `import` tool's Import, on a dialog that is never shown:
+    /// `source` goes in as a paste or a pick would, into `folder`, then
+    /// Import's own work. Answers what a file import left for the user.
+    pub(super) fn import_from(
+        &mut self,
+        source: ToolSource,
+        folder: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Vec<String>, String> {
+        self.folder_pin = Some(folder);
+        match source {
+            ToolSource::Curl(text) => {
+                self.curl.update(cx, |s, cx| s.set_value(text, window, cx));
+                self.convert(window, cx);
+            }
+            ToolSource::Postman(path, (tab, import)) => {
+                self.apply_pick(tab, path, import, cx);
+                self.set_tab(tab, cx);
+            }
+        }
+        self.write_and_follow_up(false, window, cx)?;
+        Ok(self.file_done().map_or_else(Vec::new, |done| {
+            done.attention.iter().map(|(a, _)| a.to_string()).collect()
+        }))
     }
 
     /// After a partial import: the commands already written leave the
@@ -2158,10 +2222,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<Entity<ImportDialog>> {
         let folder = self.default_folder();
-        let ws = cx.entity().downgrade();
-        let env = self.import_context(cx);
-        let collection = self.state.collection.as_ref().map(|c| (c, folder));
-        let dialog = cx.new(|cx| ImportDialog::new(ws, collection, env, window, cx));
+        let dialog = self.import_dialog(folder, window, cx);
         let content = dialog.clone();
         let first_build = std::cell::Cell::new(true);
         window.open_dialog(cx, move |d, window, cx| {
@@ -2178,6 +2239,20 @@ impl Workspace {
                 .child(content.clone())
         });
         Some(dialog)
+    }
+
+    /// The Import dialog's content, adding to `folder`, not yet shown (the
+    /// MCP tool never shows it).
+    pub(super) fn import_dialog(
+        &mut self,
+        folder: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ImportDialog> {
+        let ws = cx.entity().downgrade();
+        let env = self.import_context(cx);
+        let collection = self.state.collection.as_ref().map(|c| (c, folder));
+        cx.new(|cx| ImportDialog::new(ws, collection, env, window, cx))
     }
 
     /// The picked environment's `BASE_URL` and lookups of the values its
@@ -2233,6 +2308,7 @@ impl Workspace {
             secrets,
             secret_names,
             save_secrets,
+            focus,
         } = imported;
         if opened {
             if !self.open_collection(&root, window, cx) {
@@ -2283,7 +2359,8 @@ impl Workspace {
             self.invalidate_secrets();
         }
         match first {
-            Some(first) => self.open_file(&first, window, cx),
+            Some(first) if focus => self.open_file(&first, window, cx),
+            Some(first) => self.open_file_from_tool(&first, window, cx),
             None => notify_error("Nothing was imported.".into(), window, cx),
         }
         self.refresh_vars(cx);
@@ -2345,6 +2422,9 @@ struct Imported {
     /// More names to mark secret, whose values aren't in `secrets`.
     secret_names: Vec<String>,
     save_secrets: bool,
+    /// The first file's editor takes focus (an MCP tool's import doesn't
+    /// take it from a dialog that is up).
+    focus: bool,
 }
 
 #[cfg(test)]

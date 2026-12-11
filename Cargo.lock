@@ -1586,6 +1586,7 @@ dependencies = [
 name = "curl-runner-studio"
 version = "2.15.1"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "curl-runner-cloud-client",
  "curl-runner-cloud-proto",
@@ -1593,7 +1594,9 @@ dependencies = [
  "futures",
  "gpui-kit",
  "gpui-pre",
+ "image",
  "indexmap",
+ "libc",
  "log",
  "lsp-types",
  "notify",

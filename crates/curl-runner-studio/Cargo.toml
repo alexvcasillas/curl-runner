@@ -14,6 +14,11 @@ default = ["server"]
 # behind it. On by default and in releases; `--no-default-features` builds the
 # local-only studio.
 server = []
+# The MCP `ui_*` control tools (snapshot, click, type...) for dev and E2E
+# verification builds only; never in releases. They read GPUI's element
+# registry, which exists only with gpui-kit's `test-support` (it forwards to
+# gpui-base's) and adds per-frame work. `ui_screenshot` encodes PNGs.
+mcp-controls = ["gpui-kit/test-support", "dep:base64", "dep:image"]
 
 [[bin]]
 name = "curl-runner-studio"
@@ -33,10 +38,14 @@ url = "2"
 uuid = { version = "1.29.0", features = ["v4"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# `ui_screenshot` (`mcp-controls`): GPUI hands back an `image::RgbaImage`.
+base64 = { version = "0.22.1", optional = true }
+image = { version = "0.25.10", default-features = false, features = ["png"], optional = true }
 futures = "0.3.34"
 gpui-kit = { version = "=0.8.1", features = ["tree-sitter-yaml"] }
 # gpui-kit 0.8.1 pins this exact GPUI; keep both in step when upgrading.
 gpui-pre = "=0.3.10"
+libc = "0.2.191"
 log = "0.4.34"
 # The editor's provider traits speak LSP types; the Kit does not re-export them.
 lsp-types = { version = "0.97.0", features = ["proposed"] }
@@ -52,4 +61,6 @@ testkit = { path = "../testkit" }
 
 # `test-support` for the GPUI smoke tests (`#[gpui_kit::test]`, element queries).
 [target.'cfg(target_os = "macos")'.dev-dependencies]
+base64 = "0.22.1"
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 gpui-kit = { version = "=0.8.1", features = ["tree-sitter-yaml", "test-support"] }

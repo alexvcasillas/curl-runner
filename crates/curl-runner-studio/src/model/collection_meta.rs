@@ -111,6 +111,12 @@ impl CollectionMeta {
         Some((org, v.default.as_deref()?, v.locked))
     }
 
+    /// A received copy's variable, as its owner shared it: its notes are
+    /// the owner's.
+    pub fn is_owner_var(&self, name: &str) -> bool {
+        self.read_only_from.is_some() && self.received_vars.iter().any(|v| v.name == name)
+    }
+
     /// A received copy's locked default for `name` (`Shared by {org}`):
     /// `(org, value)`.
     pub fn shared_by(&self, name: &str) -> Option<(&str, &str)> {
@@ -326,6 +332,8 @@ mod tests {
             Some(("Acme", "https://api.example.com"))
         );
         assert_eq!(meta.suggested_by("CURRENCY"), None);
+        assert!(meta.is_owner_var("API_TOKEN"), "the owner's, secret or not");
+        assert!(!meta.is_owner_var("ACCOUNT_ID"), "only this copy's");
         meta.received_vars[0].name = "SECRET_CURRENCY".into();
         assert_eq!(meta.shared_by("SECRET_CURRENCY"), None, "secret here");
         meta.received_vars[0].name = "CURRENCY".into();

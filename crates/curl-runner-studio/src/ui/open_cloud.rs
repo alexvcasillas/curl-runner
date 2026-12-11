@@ -566,7 +566,7 @@ impl Workspace {
 
     /// Opens a synced collection: its folder here, or a new empty one that
     /// the first sync fills. Unsaved edits are settled first.
-    fn open_synced(
+    pub(in crate::ui) fn open_synced(
         &mut self,
         link: CloudLink,
         name: String,

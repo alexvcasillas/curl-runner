@@ -152,6 +152,54 @@ pub struct EnvStatus {
     pub keychain: SharedString,
 }
 
+/// The environments (of `environments`) whose Keychain service for the
+/// collection holds `name`. One that can't be read counts as holding it, so
+/// its secret mark stays.
+pub fn keychain_holders(
+    secrets: &dyn SecretStore,
+    collection: &str,
+    id: &str,
+    environments: &[String],
+    name: &str,
+) -> Vec<String> {
+    environments
+        .iter()
+        .filter(|e| {
+            secrets
+                .try_names(&service_name(collection, e, id))
+                .map_or(true, |n| n.iter().any(|n| n == name))
+        })
+        .cloned()
+        .collect()
+}
+
+/// The drawer's move into the Keychain: `value` goes under `service`, then
+/// out of environment `env`'s own file and the other plain `copies` it
+/// reads (`.local` overrides are the person's own: kept). `Ok(Some(why))`:
+/// the Keychain has it, but a copy could not be removed.
+pub fn to_keychain(
+    root: &Path,
+    env: &str,
+    name: &str,
+    value: &str,
+    copies: &[PathBuf],
+    secrets: &dyn SecretStore,
+    service: &str,
+) -> std::io::Result<Option<String>> {
+    let own_file = env_file(root, env).unwrap_or_else(|_| root.join(".env"));
+    move_to_keychain(root, env, name, value, secrets, service)?;
+    let failed: Vec<String> = copies
+        .iter()
+        .filter(|p| **p != own_file && !p.to_string_lossy().ends_with(".local"))
+        .filter_map(|p| {
+            remove_env_var_at(root, p, name)
+                .err()
+                .map(|e| e.to_string())
+        })
+        .collect();
+    Ok((!failed.is_empty()).then(|| failed.join("; ")))
+}
+
 /// `6 of 7 variables set · 1 missing`.
 pub fn summary_text(rows: &[EnvRow]) -> String {
     let set = rows
@@ -475,7 +523,7 @@ impl CollectionSettings {
     }
 
     /// Re-reads the Keychain's item names and the rows.
-    fn reload(&mut self, cx: &App) {
+    pub(in crate::ui) fn reload(&mut self, cx: &App) {
         match self.secrets.try_names(&self.service(cx)) {
             Ok(names) => self.keychain = names,
             Err(e) => {
@@ -736,6 +784,12 @@ impl CollectionSettings {
         self.reload_rows(cx);
     }
 
+    /// The open drawer's value field (tests type into it).
+    #[cfg(test)]
+    pub(in crate::ui) fn drawer_value(&self) -> Option<Entity<InputState>> {
+        self.drawer.as_ref().map(|d| d.value.clone())
+    }
+
     #[cfg(test)]
     pub fn drawer_open_on(&self, name: &str) -> bool {
         self.drawer.as_ref().and_then(|d| d.name.as_deref()) == Some(name)
@@ -771,10 +825,7 @@ impl CollectionSettings {
     /// variables are theirs to add, change and delete. Without the server
     /// there are none.
     fn owner_var(&self, name: &str, cx: &App) -> bool {
-        let meta = self.meta(cx);
-        crate::features::SERVER
-            && meta.read_only_from.is_some()
-            && meta.received_vars.iter().any(|v| v.name == name)
+        crate::features::SERVER && self.meta(cx).is_owner_var(name)
     }
 
     /// The collection's notes (the workspace's).

@@ -25,6 +25,15 @@ const COLUMN_WIDTH: f32 = 520.;
 pub const SETUP_GUIDE_URL: &str = env!("CARGO_PKG_REPOSITORY");
 const URL_PLACEHOLDER: &str = "https://curl-runner.example.com";
 
+/// Where an AI assistant's `sign_in` is: it waits for the callback the
+/// workspace gets, with no sign-in screen up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::ui) enum AssistantSignIn {
+    Waiting,
+    Signed,
+    Failed(String),
+}
+
 /// What the screen asks of the workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignInEvent {
@@ -203,15 +212,7 @@ impl SignInView {
         let server = self.server(cx);
         self.phase = Phase::Opening;
         self.error = None;
-        let call = backend_call(cx, &self.backend, move |b| {
-            Box::pin(async move {
-                if matches!(server, Server::SelfHosted { .. }) {
-                    b.test_connection(&server).await?;
-                }
-                b.set_server(server.clone()).await?;
-                b.sign_in_url(&server).await
-            })
-        });
+        let call = begin_sign_in(cx, &self.backend, server);
         self.task = Some(cx.spawn(async move |this, cx| {
             let result = call.await;
             this.update(cx, |this, cx| {
@@ -319,6 +320,25 @@ impl SignInView {
     }
 }
 
+/// `Continue in browser`'s first half: chooses `server` and asks it for
+/// its sign-in page. A self-hosted address is tested first, so a typo
+/// fails here, not on first sync.
+pub(in crate::ui) fn begin_sign_in(
+    cx: &App,
+    backend: &Arc<dyn Backend>,
+    server: Server,
+) -> Task<Result<String, BackendError>> {
+    backend_call(cx, backend, move |b| {
+        Box::pin(async move {
+            if matches!(server, Server::SelfHosted { .. }) {
+                b.test_connection(&server).await?;
+            }
+            b.set_server(server.clone()).await?;
+            b.sign_in_url(&server).await
+        })
+    })
+}
+
 /// `Connected · server 2.1.1 · sign-in via GitHub or email · 42 ms`.
 pub fn connected_text(info: &ConnectionInfo) -> String {
     match methods_text(&info.sign_in) {
@@ -339,7 +359,7 @@ pub fn methods_line(methods: &[SignInMethod]) -> Option<String> {
 }
 
 /// What a failed sign-in says under the button.
-fn sign_in_error(e: &BackendError) -> String {
+pub(in crate::ui) fn sign_in_error(e: &BackendError) -> String {
     match e {
         BackendError::Offline => "You're offline. Connect, or continue offline.".into(),
         other => other.to_string(),

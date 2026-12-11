@@ -82,8 +82,7 @@ impl Workspace {
         });
     }
 
-    /// Renames `from` to `new_name` in the same folder. A file keeps its
-    /// YAML extension when the new name has none.
+    /// Renames `from` to `new_name` in the same folder, or shows why not.
     pub(super) fn rename(
         &mut self,
         from: &Path,
@@ -91,11 +90,29 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if new_name.is_empty() || new_name.contains('/') {
+        if new_name.is_empty() || new_name.contains('/') || self.state.collection.is_none() {
             return;
         }
+        if let Err(e) = self.try_rename(from, new_name, window, cx) {
+            notify_error(e, window, cx);
+        }
+    }
+
+    /// Renames `from` to `new_name` in the same folder (the sidebar's
+    /// Rename, and the MCP tool): the new path, or why not. A file keeps
+    /// its YAML extension when the new name has none.
+    pub(in crate::ui) fn try_rename(
+        &mut self,
+        from: &Path,
+        new_name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<PathBuf, String> {
+        if new_name.is_empty() || new_name.contains('/') {
+            return Err(format!("“{new_name}” isn't a name: give one without a /."));
+        }
         let Some(collection) = &mut self.state.collection else {
-            return;
+            return Err("No collection is open.".into());
         };
         let mut file_name = new_name.to_string();
         let is_file = collection.root.join(from).is_file();
@@ -107,7 +124,7 @@ impl Workspace {
         }
         let to = from.with_file_name(&file_name);
         if to == from {
-            return;
+            return Ok(to);
         }
         match collection.rename(from, &to) {
             Ok(()) => {
@@ -116,20 +133,15 @@ impl Workspace {
                     self.collapsed.insert(to.clone());
                 }
                 if self.expanded.remove(from) {
-                    self.expanded.insert(to);
+                    self.expanded.insert(to.clone());
                 }
                 self.sync_chrome(window, cx);
+                Ok(to)
             }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => notify_error(
-                format!("“{file_name}” already exists here. Pick another name."),
-                window,
-                cx,
-            ),
-            Err(e) => notify_error(
-                format!("Couldn't rename {}: {e}", from.display()),
-                window,
-                cx,
-            ),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(format!(
+                "“{file_name}” already exists here. Pick another name."
+            )),
+            Err(e) => Err(format!("Couldn't rename {}: {e}", from.display())),
         }
     }
 
@@ -159,22 +171,34 @@ impl Workspace {
     }
 
     pub(super) fn delete(&mut self, rel: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(collection) = &mut self.state.collection else {
-            return;
-        };
-        if let Err(e) = collection.delete(rel) {
-            notify_error(
-                format!("Couldn't delete {}: {e}", rel.display()),
-                window,
-                cx,
-            );
+        if self.state.collection.is_none() {
             return;
         }
+        if let Err(e) = self.try_delete(rel, window, cx) {
+            notify_error(e, window, cx);
+        }
+    }
+
+    /// Deletes `rel` from disk and closes its tabs (the sidebar's Delete
+    /// once confirmed, and the MCP tool), or says why not.
+    pub(in crate::ui) fn try_delete(
+        &mut self,
+        rel: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let Some(collection) = &mut self.state.collection else {
+            return Err("No collection is open.".into());
+        };
+        collection
+            .delete(rel)
+            .map_err(|e| format!("Couldn't delete {}: {e}", rel.display()))?;
         for ix in self.state.tabs_under(rel) {
             self.state.close(ix);
             self.tabs.remove(ix);
         }
         self.sync_chrome(window, cx);
+        Ok(())
     }
 
     /// The method badge for `rel`, from the tree.

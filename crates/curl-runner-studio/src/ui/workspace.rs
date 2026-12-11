@@ -72,6 +72,9 @@ pub(super) struct EditorTab {
     _cursor: Subscription,
 }
 
+/// Why a save waits while a received copy's update is applied.
+const SAVE_WHILE_UPDATING: &str = "Can't save while the update is applied. Save again in a moment.";
+
 /// Quiet time after the last keystroke before the file is re-diagnosed.
 const DIAGNOSE_DELAY: Duration = Duration::from_millis(150);
 
@@ -211,6 +214,8 @@ pub struct Workspace {
     /// The server a restricted link's sign-in was started with: its
     /// callback opens `pending_link`.
     pub(super) link_sign_in: Option<String>,
+    /// An AI assistant's sign-in, from its start until its tool lets go.
+    pub(super) assistant_sign_in: Option<super::sign_in::AssistantSignIn>,
     /// The open collection's share record joined with its copy here, when
     /// it is a received copy the server still records.
     pub(super) received: Option<crate::model::received::ReceivedCopy>,
@@ -241,6 +246,9 @@ pub struct Workspace {
     /// Every refusal toast and update prompt shown (tests read them).
     #[cfg(test)]
     pub(super) toasts: Vec<String>,
+    /// Tests: every save fails.
+    #[cfg(test)]
+    pub(super) fail_saves: bool,
     pub(super) status: Entity<StatusBar>,
     pub(super) focus: FocusHandle,
     /// Set once the user agreed to close the window with unsaved changes.
@@ -364,6 +372,7 @@ impl Workspace {
             _open_shared_events: None,
             pending_link: None,
             link_sign_in: None,
+            assistant_sign_in: None,
             received: None,
             received_all: Vec::new(),
             update_checks: HashMap::new(),
@@ -377,6 +386,8 @@ impl Workspace {
             watched: Vec::new(),
             #[cfg(test)]
             toasts: Vec::new(),
+            #[cfg(test)]
+            fail_saves: false,
             status,
             focus,
             closing: false,
@@ -626,7 +637,12 @@ impl Workspace {
 
     /// Picks `name` as the user would: the picker shows it and it is
     /// remembered.
-    fn pick_environment(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn pick_environment(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.set_environment(name, cx);
         let at = self.environments.iter().position(|e| e == name);
         if let (Some(select), Some(at)) = (&self.env_select, at) {
@@ -920,6 +936,47 @@ impl Workspace {
     // Tabs and editors.
 
     pub(super) fn open_file(&mut self, rel: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_file_focusing(rel, true, window, cx);
+    }
+
+    /// [`open_file`](Self::open_file) for the MCP tools: the editor takes
+    /// focus only as [`tool_may_focus_editor`](Self::tool_may_focus_editor)
+    /// allows, so a call never pulls it from a dialog or another field.
+    pub(in crate::ui) fn open_file_from_tool(
+        &mut self,
+        rel: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus = self.tool_may_focus_editor(window, cx);
+        self.open_file_focusing(rel, focus, window, cx);
+    }
+
+    /// Whether an MCP tool may move the focus to an editor: no dialog is up
+    /// and the focus is on nothing (or the bare window) or in an editor.
+    pub(in crate::ui) fn tool_may_focus_editor(&self, window: &mut Window, cx: &mut App) -> bool {
+        if window.has_active_dialog(cx) {
+            return false;
+        }
+        match window.focused(cx) {
+            None => true,
+            Some(f) if f == self.focus => true,
+            Some(_) => self.tabs.iter().any(|t| {
+                t.editor
+                    .read(cx)
+                    .focus_handle(cx)
+                    .contains_focused(window, cx)
+            }),
+        }
+    }
+
+    fn open_file_focusing(
+        &mut self,
+        rel: &Path,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match self.state.open_document(rel) {
             Ok((ix, true)) => {
                 let text = self.state.open[ix].text.clone();
@@ -935,7 +992,9 @@ impl Workspace {
                 return;
             }
         }
-        self.focus_active_editor(window, cx);
+        if focus {
+            self.focus_active_editor(window, cx);
+        }
         self.sync_chrome(window, cx);
     }
 
@@ -1179,33 +1238,55 @@ impl Workspace {
 
     /// Saves tab `ix`; reports and returns `false` on failure.
     pub(super) fn save(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.state.collection.is_none() {
+            return false;
+        }
+        match self.save_tab(ix, window, cx) {
+            Ok(()) => true,
+            Err(text) if text == SAVE_WHILE_UPDATING => {
+                #[cfg(test)]
+                self.toasts.push(text.clone());
+                crate::ui::workspace::push_toast(window, Notification::info(text), cx);
+                false
+            }
+            Err(e) => {
+                notify_error(e, window, cx);
+                false
+            }
+        }
+    }
+
+    /// Saves tab `ix` (⌘S, and the MCP tools), or says why not.
+    pub(in crate::ui) fn save_tab(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         // The open copy's folder is being swapped for a new version: a
         // write now lands in the folder moving aside and is lost. The tab
         // stays unsaved; saving again after the update keeps the edit.
         if self.updating_open_copy() {
-            let text = "Can't save while the update is applied. Save again in a moment.";
-            #[cfg(test)]
-            self.toasts.push(text.into());
-            crate::ui::workspace::push_toast(window, Notification::info(text), cx);
-            return false;
+            return Err(SAVE_WHILE_UPDATING.into());
         }
         let Some(collection) = &mut self.state.collection else {
-            return false;
+            return Err("No collection is open.".into());
         };
         let doc = &mut self.state.open[ix];
-        if let Err(e) = doc.save(&collection.root) {
-            notify_error(
-                format!("Couldn't save {}: {e}", doc.rel_path.display()),
-                window,
-                cx,
-            );
-            return false;
+        #[cfg(test)]
+        if self.fail_saves {
+            return Err(format!(
+                "Couldn't save {}: test failure",
+                doc.rel_path.display()
+            ));
         }
+        doc.save(&collection.root)
+            .map_err(|e| format!("Couldn't save {}: {e}", doc.rel_path.display()))?;
         // The method badge may have changed.
         collection.refresh();
         self.mark_changed(window, cx);
         cx.notify();
-        true
+        Ok(())
     }
 
     /// The open collection is a received copy whose update is being

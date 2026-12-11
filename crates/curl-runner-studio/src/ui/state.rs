@@ -94,8 +94,7 @@ pub struct StateStore {
 impl StateStore {
     /// `~/Library/Application Support/curl-runner-studio`.
     pub fn app_support() -> Self {
-        let base = std::env::var_os("HOME")
-            .map(|home| PathBuf::from(home).join("Library/Application Support/curl-runner-studio"));
+        let base = std::env::var_os("HOME").map(crate::mcp::socket::app_support_dir);
         StateStore { base }
     }
 

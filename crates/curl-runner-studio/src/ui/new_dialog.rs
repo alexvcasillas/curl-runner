@@ -20,7 +20,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-const METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+pub(super) const METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 
 /// The file a new collection starts with.
 const STARTER_FILE: &str = "requests.yaml";
@@ -342,16 +342,13 @@ impl NewDialog {
     ) -> Result<(), String> {
         let name = self.name.read(cx).value().trim().to_string();
         if name.is_empty() {
-            return Err("Give the request a name.".into());
+            return Err(NO_NAME.into());
         }
         let text = match self.template {
             Template::Blank => {
                 let url = self.url.read(cx).value().trim().to_string();
-                if url.is_empty() {
-                    return Err("Enter the URL to call.".into());
-                }
                 let method = self.method.read(cx).selected_value().cloned();
-                request_template(&name, method.as_deref().unwrap_or("GET"), &url)
+                blank_request(&name, method.as_deref().unwrap_or("GET"), &url)?
             }
             Template::FromCurl => request_from_curl(&name, &self.curl.read(cx).value())?.yaml,
             Template::Duplicate => {
@@ -393,21 +390,14 @@ impl NewDialog {
             .cloned()
             .unwrap_or_default()
             .join(&file);
-        let written = self
-            .ws
-            .update(cx, |ws, _| ws.create_file(&rel, &text))
-            .map_err(|_| "The window is gone.".to_string())?;
-        match written {
-            Ok(()) => {
-                window.close_dialog(cx);
-                self.ws
-                    .update(cx, |ws, cx| ws.open_file(&rel, window, cx))
-                    .ok();
-                Ok(())
-            }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(already_exists(&file)),
-            Err(e) => Err(format!("Couldn't create {}: {e}", rel.display())),
-        }
+        self.ws
+            .update(cx, |ws, _| ws.create_request_file(&rel, &text))
+            .map_err(|_| "The window is gone.".to_string())??;
+        window.close_dialog(cx);
+        self.ws
+            .update(cx, |ws, cx| ws.open_file(&rel, window, cx))
+            .ok();
+        Ok(())
     }
 
     fn create_collection(
@@ -416,21 +406,11 @@ impl NewDialog {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let dir = self.picked.clone().ok_or("Choose an empty folder.")?;
-        match is_empty_dir(&dir) {
-            Ok(true) => {}
-            Ok(false) => {
-                return Err(format!(
-                    "{} isn't empty. Choose an empty folder, or open it with Open folder.",
-                    display_path(&dir)
-                ));
-            }
-            Err(e) => return Err(format!("Couldn't read {}: {e}", display_path(&dir))),
-        }
-        let text = request_template("First request", "GET", "https://api.example.com");
+        let (file, text) = starter_collection(&dir)?;
         window.close_dialog(cx);
         self.ws
             .update(cx, |ws, cx| {
-                ws.create_collection(dir, STARTER_FILE.into(), text, window, cx)
+                ws.create_collection(dir, file, text, window, cx)
             })
             .ok();
         Ok(())
@@ -980,6 +960,18 @@ fn collect_sources(tree: &[TreeNode], out: &mut Vec<SourceItem>) {
     }
 }
 
+/// The New dialog's error for a request without a name.
+pub(super) const NO_NAME: &str = "Give the request a name.";
+
+/// A Blank request's text (the New dialog's Create, and the MCP tool),
+/// or why not.
+pub(super) fn blank_request(name: &str, method: &str, url: &str) -> Result<String, String> {
+    if url.is_empty() {
+        return Err("Enter the URL to call.".into());
+    }
+    Ok(request_template(name, method, url))
+}
+
 fn already_exists(file: &str) -> String {
     format!("A file named {file} already exists")
 }
@@ -1006,6 +998,23 @@ pub(super) fn folder_label(collection: &str, folder: &Path) -> SharedString {
 }
 
 /// An empty folder, ignoring the `.DS_Store` Finder leaves behind.
+/// A new collection's first file and its text, once `dir` is checked
+/// empty (New Collection's Create, and the MCP tool).
+pub(super) fn starter_collection(dir: &Path) -> Result<(PathBuf, String), String> {
+    match is_empty_dir(dir) {
+        Ok(true) => {}
+        Ok(false) => {
+            return Err(format!(
+                "{} isn't empty. Choose an empty folder, or open it with Open folder.",
+                display_path(dir)
+            ));
+        }
+        Err(e) => return Err(format!("Couldn't read {}: {e}", display_path(dir))),
+    }
+    let text = request_template("First request", "GET", "https://api.example.com");
+    Ok((STARTER_FILE.into(), text))
+}
+
 fn is_empty_dir(dir: &Path) -> io::Result<bool> {
     for entry in std::fs::read_dir(dir)? {
         if entry?.file_name() != ".DS_Store" {
@@ -1096,11 +1105,19 @@ impl Workspace {
         dialog
     }
 
-    /// Writes a new file into the open collection; never overwrites.
-    fn create_file(&mut self, rel: &Path, text: &str) -> io::Result<()> {
-        match &mut self.state.collection {
+    /// Writes a new request file into the open collection, never over
+    /// one (the New dialog's Create, and the MCP tools), or says why not.
+    pub(super) fn create_request_file(&mut self, rel: &Path, text: &str) -> Result<(), String> {
+        let written = match &mut self.state.collection {
             Some(collection) => collection.create_file(rel, text),
             None => Err(io::Error::other("no collection is open")),
+        };
+        match written {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(already_exists(
+                &rel.file_name().unwrap_or_default().to_string_lossy(),
+            )),
+            Err(e) => Err(format!("Couldn't create {}: {e}", rel.display())),
         }
     }
 

@@ -63,8 +63,8 @@ pub enum Mode {
 pub fn in_git_repo(root: &std::path::Path) -> bool {
     root.ancestors().any(|d| d.join(".git").exists())
 }
-const CHECKS_NOTE: &str = "Same checks as curl-runner publish. Nothing was sent.";
-const NO_TEAM_BODY: &str = "Collections belong to a team. Create one on curl-runner Cloud, then come back and publish. It takes a minute and Free is enough.";
+pub(super) const CHECKS_NOTE: &str = "Same checks as curl-runner publish. Nothing was sent.";
+pub(super) const NO_TEAM_BODY: &str = "Collections belong to a team. Create one on curl-runner Cloud, then come back and publish. It takes a minute and Free is enough.";
 
 /// The workspace's publish state for the open folder.
 #[derive(Default)]
@@ -84,6 +84,8 @@ pub struct PublishUi {
     job: Option<Task<()>>,
     /// The version being made, while a publish is under way.
     pub(super) publishing: Option<u32>,
+    /// A later publish's checks are running (before `publishing`).
+    pub(super) checking: bool,
     pub(super) view: Option<WeakEntity<PublishView>>,
     _events: Option<Subscription>,
     /// The collection's sharing as last read: access and people, for the
@@ -92,6 +94,9 @@ pub struct PublishUi {
     pub(super) share_task: Option<Task<()>>,
     pub(super) share_view: Option<WeakEntity<super::share_cloud::ShareCloudView>>,
     pub(super) share_events: Option<Subscription>,
+    /// A change to the sharing from the MCP tools is on its way.
+    #[cfg_attr(not(feature = "server"), allow(dead_code))]
+    pub(super) share_changing: bool,
 }
 
 /// One problem as the dialog lists it: the file it opens, and the text.
@@ -147,8 +152,26 @@ pub fn problem_rows(problems: &[Problem]) -> Vec<ProblemRow> {
     out
 }
 
+/// How a publish without its dialogs ended (the MCP tools): what the
+/// dialogs would show, handed back instead.
+#[cfg_attr(not(feature = "server"), allow(dead_code))]
+pub enum Published {
+    Done(PublishResponse),
+    /// The checks' refusal: `Fix N problems to publish`'s rows.
+    Problems(Vec<ProblemRow>),
+    Failed(String),
+}
+
+/// `Couldn't publish`'s words for `err`.
+fn failed_text(err: &BackendError) -> String {
+    match err {
+        BackendError::Offline => "You're offline. Connect and try again.".to_string(),
+        e => e.to_string(),
+    }
+}
+
 /// `Fix 2 problems to publish`.
-fn problems_title(n: usize) -> String {
+pub(super) fn problems_title(n: usize) -> String {
     if n == 1 {
         "Fix 1 problem to publish".into()
     } else {
@@ -1330,14 +1353,44 @@ impl Workspace {
             );
             return;
         };
+        self.publish_linked(link, None, window, cx);
+    }
+
+    /// A publish of the folder to `link`, where it was published before:
+    /// the checks, then the upload, asking nothing. With `report`, the
+    /// outcome goes there instead of the dialogs (the success toast
+    /// stays).
+    pub(super) fn publish_linked(
+        &mut self,
+        link: CloudLink,
+        report: Option<futures::channel::oneshot::Sender<Published>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.state.collection.as_ref().map(|c| c.root.clone()) else {
+            return;
+        };
         let next = self.publish.current.map_or(1, |n| n + 1);
         let slug = link.slug.clone();
         let checks = cx.background_spawn(async move { check(&root, Some(&slug)) });
+        self.publish.checking = true;
         self.publish.job = Some(cx.spawn_in(window, async move |this, cx| {
             let checked = checks.await;
-            this.update_in(cx, |this, window, cx| match checked.target {
-                Some(target) => this.do_publish(link, target, None, next, window, cx),
-                None => this.problems_dialog(problem_rows(&checked.problems), next, window, cx),
+            this.update_in(cx, |this, window, cx| {
+                this.publish.checking = false;
+                match (checked.target, report) {
+                    (Some(target), report) => {
+                        this.do_publish(link, target, None, next, report, window, cx)
+                    }
+                    (None, Some(report)) => {
+                        report
+                            .send(Published::Problems(problem_rows(&checked.problems)))
+                            .ok();
+                    }
+                    (None, None) => {
+                        this.problems_dialog(problem_rows(&checked.problems), next, window, cx)
+                    }
+                }
             })
             .ok();
         }));
@@ -1397,7 +1450,7 @@ impl Workspace {
                     // After the dialog has gone: a quick refusal opens its
                     // own dialog, which the close must not take with it.
                     cx.defer_in(window, move |this, window, cx| {
-                        this.do_publish(link, target, yaml, next, window, cx);
+                        this.do_publish(link, target, yaml, next, None, window, cx);
                     });
                 }
             },
@@ -1558,12 +1611,15 @@ impl Workspace {
 
     /// Sends `target` as version `next` of `link`; `yaml` (the display
     /// name) writes the `cloud:` block first. The foot says `Publishing`.
+    /// With `report`, a failure goes there instead of `Couldn't publish`.
+    #[allow(clippy::too_many_arguments)]
     fn do_publish(
         &mut self,
         link: CloudLink,
         mut target: Target,
         yaml: Option<String>,
         next: u32,
+        report: Option<futures::channel::oneshot::Sender<Published>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1610,9 +1666,23 @@ impl Workspace {
                             cx.notify();
                         });
                         this.published_toast(&r, &link, dashboard, window, cx);
+                        if let Some(report) = report {
+                            report.send(Published::Done(r)).ok();
+                        }
                     }
-                    Err(BackendError::SignedOut) => this.publish.line = Some(PublishLine::SignIn),
-                    Err(e) => this.publish_failed(e, link, dashboard, window, cx),
+                    Err(BackendError::SignedOut) => {
+                        this.publish.line = Some(PublishLine::SignIn);
+                        if let Some(report) = report {
+                            let text = failed_text(&BackendError::SignedOut);
+                            report.send(Published::Failed(text)).ok();
+                        }
+                    }
+                    Err(e) => match report {
+                        Some(report) => {
+                            report.send(Published::Failed(failed_text(&e))).ok();
+                        }
+                        None => this.publish_failed(e, link, dashboard, window, cx),
+                    },
                 }
                 this.refresh_publish(false, window, cx);
             })
@@ -1688,10 +1758,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let plan = matches!(err, BackendError::PlanLimit(_));
-        let text = match &err {
-            BackendError::Offline => "You're offline. Connect and try again.".to_string(),
-            e => e.to_string(),
-        };
+        let text = failed_text(&err);
         let ws = cx.entity().downgrade();
         let upgrade = dashboard.map(|d| format!("{d}/t/{}/billing", link.team));
         open_dialog(window, cx, move || {

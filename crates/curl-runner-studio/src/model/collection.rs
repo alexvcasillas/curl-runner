@@ -164,10 +164,12 @@ impl Collection {
     }
 }
 
+/// The same directory entry (links not followed): a link and the file it
+/// points to are two entries, so renaming one over the other is refused.
 #[cfg(unix)]
 fn is_same_file(a: &Path, b: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
-    match (a.metadata(), b.metadata()) {
+    match (a.symlink_metadata(), b.symlink_metadata()) {
         (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
         _ => false,
     }
@@ -581,6 +583,31 @@ mod tests {
         let mut c = Collection::open(d.path()).unwrap();
         c.rename(Path::new("a.yaml"), Path::new("A.yaml")).unwrap();
         assert!(c.tree.iter().any(|n| n.name() == "A.yaml"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rename_refuses_a_link_over_its_target() {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "a.yaml", b"a\n");
+        std::os::unix::fs::symlink(d.path().join("a.yaml"), d.path().join("link.yaml")).unwrap();
+        let mut c = Collection::open(d.path()).unwrap();
+        let err = c
+            .rename(Path::new("link.yaml"), Path::new("a.yaml"))
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            std::fs::read_to_string(d.path().join("a.yaml")).unwrap(),
+            "a\n"
+        );
+        let link = d.path().join("link.yaml").symlink_metadata().unwrap();
+        assert!(link.file_type().is_symlink());
+        // Nor the file over a link to it.
+        let err = c
+            .rename(Path::new("a.yaml"), Path::new("link.yaml"))
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert!(d.path().join("a.yaml").is_file());
     }
 
     #[test]

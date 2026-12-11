@@ -52,6 +52,11 @@ pub const CHECKING: &str = "Checking…";
 /// What a manual check says when the copy holds the latest version.
 pub const UP_TO_DATE: &str = "Up to date";
 
+/// Where [`Workspace::apply_offer_now`] tells how an update went: the
+/// inputs the new version requires that have no value yet, or why it
+/// failed.
+pub type OfferReport = futures::channel::oneshot::Sender<Result<Vec<String>, String>>;
+
 /// What a check found.
 enum Checked {
     UpToDate,
@@ -393,7 +398,7 @@ impl Workspace {
                     cx.notify();
                     return;
                 }
-                this.apply_offer_now(&token, window, cx);
+                this.apply_offer_now(&token, None, window, cx);
             }),
             window,
             cx,
@@ -499,10 +504,18 @@ impl Workspace {
     /// the offer stays). The plan and the swap run in the background, the
     /// banner busy meanwhile; then [`offer_applied`]. Only the copy the
     /// offer is for, and only while it is open. The customer's edits are
-    /// replaced.
+    /// replaced. With `report` (the MCP tools), the outcome goes there:
+    /// the version's newly required inputs are named rather than asked
+    /// for, a failure isn't shown, and the focus stays where it is.
     ///
     /// [`offer_applied`]: Workspace::offer_applied
-    fn apply_offer_now(&mut self, token: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn apply_offer_now(
+        &mut self,
+        token: &str,
+        report: Option<OfferReport>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.updating.is_some() {
             return;
         }
@@ -534,7 +547,13 @@ impl Workspace {
             let swapped = swap.await;
             this.update_in(cx, |this, window, cx| {
                 this.updating = None;
-                this.offer_applied(&token, copy, offer, swapped, window, cx);
+                let focus = report.as_ref().and_then(|_| window.focused(cx));
+                this.offer_applied(&token, copy, offer, swapped, report, window, cx);
+                if let Some(focus) = focus
+                    && window.focused(cx).as_ref() != Some(&focus)
+                {
+                    focus.focus(window, cx);
+                }
                 cx.notify();
             })
             .ok();
@@ -548,12 +567,14 @@ impl Workspace {
     /// the version newly requires are asked for in the Credentials step.
     ///
     /// [`apply_offer_now`]: Workspace::apply_offer_now
+    #[allow(clippy::too_many_arguments)]
     fn offer_applied(
         &mut self,
         token: &str,
         copy: ReceivedCopy,
         offer: UpdateOffer,
         swapped: Result<UpdatePlan, (String, Vec<PathBuf>)>,
+        report: Option<OfferReport>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -564,7 +585,12 @@ impl Workspace {
         let plan = match swapped {
             Ok(plan) => plan,
             Err((e, touched)) => {
-                notify_error(e, window, cx);
+                match report {
+                    Some(report) => {
+                        report.send(Err(e)).ok();
+                    }
+                    None => notify_error(e, window, cx),
+                }
                 // Nothing changed; the tree shows what is there all the same.
                 if open && !touched.is_empty() {
                     self.disk_changed(&touched, window, cx);
@@ -635,8 +661,14 @@ impl Workspace {
             .ok();
         })
         .detach();
-        if !asked.is_empty() {
-            self.ask_new_inputs(&copy, &offer, asked, window, cx);
+        match report {
+            Some(report) => {
+                report
+                    .send(Ok(asked.into_iter().map(|v| v.name).collect()))
+                    .ok();
+            }
+            None if !asked.is_empty() => self.ask_new_inputs(&copy, &offer, asked, window, cx),
+            None => {}
         }
     }
 
@@ -910,7 +942,7 @@ impl Workspace {
                 #[cfg(test)]
                 this.toasts.push(text.clone());
                 crate::ui::workspace::push_toast(window, Notification::success(text), cx);
-                this.apply_offer_now(&token, window, cx);
+                this.apply_offer_now(&token, None, window, cx);
             })
             .ok();
         })

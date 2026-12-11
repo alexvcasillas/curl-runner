@@ -14,7 +14,7 @@ use super::app::{CloseConflicts, mono_font};
 use super::color;
 use super::icons::{self, glyph};
 use super::workspace::{Then, Workspace};
-use crate::model::backend::{BackendError, Conflict};
+use crate::model::backend::{BackendError, CollectionKey, Conflict};
 use crate::model::conflict::{
     Choice, DiffRow, Push, ResolveError, line_diff, resolve_on_disk, server_copy_name,
 };
@@ -732,16 +732,18 @@ impl Workspace {
         }
     }
 
-    fn conflict_error(&mut self, error: String, cx: &mut Context<Self>) {
-        if let Some(view) = &self.conflict_view {
+    /// Says why `rel`'s resolution failed, on the screen if it shows `rel`.
+    fn conflict_error(&mut self, rel: &Path, error: String, cx: &mut Context<Self>) {
+        if let Some(view) = &self.conflict_view
+            && view.read(cx).current().is_some_and(|c| c.rel == rel)
+        {
             view.update(cx, |v, cx| v.set_error(Some(error), cx));
         }
     }
 
-    /// Resolves the shown conflict with `choice`: unsaved edits to the file
-    /// are saved or dropped first, a local delete asks first, then the disk
-    /// part and the push run off the UI thread. One at a time, never during
-    /// a sync.
+    /// Resolves the shown conflict with `choice` (its buttons): unsaved
+    /// edits to the file are saved or dropped first, a local delete asks
+    /// first, then [`Self::resolve_sync_conflict`].
     pub(super) fn resolve_shown(
         &mut self,
         choice: Choice,
@@ -755,13 +757,7 @@ impl Workspace {
         let Some(c) = view.read(cx).current().cloned() else {
             return;
         };
-        let (Some(root), Some(key)) = (
-            self.state.collection.as_ref().map(|c| c.root.clone()),
-            self.collection_key(cx).filter(|_| self.sync_on()),
-        ) else {
-            return;
-        };
-        if self.sync.running || !choice.offered(&c) {
+        if self.resolvable(cx).is_none() || self.sync.running || !choice.offered(&c) {
             return;
         }
         let again: Then =
@@ -776,14 +772,51 @@ impl Workspace {
             self.confirm_delete_local(&c, window, cx);
             return;
         }
+        self.resolve_sync_conflict(c, choice, false, window, cx)
+            .detach();
+    }
+
+    /// The open collection's root and key, while it syncs.
+    fn resolvable(&self, cx: &App) -> Option<(PathBuf, CollectionKey)> {
+        let root = self.state.collection.as_ref()?.root.clone();
+        let key = self.collection_key(cx).filter(|_| self.sync_on())?;
+        Some((root, key))
+    }
+
+    /// Resolves `c` with `choice`, without asking: the disk part and the
+    /// push run off the UI thread. One at a time, never during a sync. The
+    /// task ends with the resolution, or why it didn't happen (the screen,
+    /// when it shows `c`, says so too). With `keep_focus`, the focus stays
+    /// where it is as the files are written and their tabs reloaded.
+    pub(super) fn resolve_sync_conflict(
+        &mut self,
+        c: Conflict,
+        choice: Choice,
+        keep_focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), String>> {
+        let Some((root, key)) = self.resolvable(cx) else {
+            return Task::ready(Err("The collection doesn't sync now.".into()));
+        };
+        if self.sync.running {
+            return Task::ready(Err("A sync is in progress.".into()));
+        }
+        if !choice.offered(&c) {
+            return Task::ready(Err("That choice isn't offered for this conflict.".into()));
+        }
         self.sync.running = true;
-        view.update(cx, |v, cx| v.set_busy(true, cx));
+        if let Some(view) = &self.conflict_view {
+            view.update(cx, |v, cx| v.set_busy(true, cx));
+        }
         self.sync_changed(cx);
         let backend = self.backend.clone();
         let id = key.id.clone();
         // Another collection opened meanwhile: its sync state is not ours.
         let same =
             move |this: &Workspace, cx: &App| this.collection_key(cx).is_some_and(|k| k.id == id);
+        const CLOSED: &str = "The window closed before it was resolved.";
+        const OTHER: &str = "Another collection was opened before it was resolved.";
         cx.spawn_in(window, async move |this, cx| {
             let (disk_root, disk_c) = (root.clone(), c.clone());
             let disk = cx
@@ -792,17 +825,18 @@ impl Workspace {
             let resolved = match disk {
                 Ok(r) => r,
                 Err(e) => {
-                    this.update_in(cx, |this, window, cx| {
-                        if !same(this, cx) {
-                            return;
-                        }
-                        this.resolve_failed(e.to_string(), window, cx);
-                        if e == ResolveError::ChangedSince {
-                            this.run_sync(window, cx);
-                        }
-                    })
-                    .ok();
-                    return;
+                    return this
+                        .update_in(cx, |this, window, cx| {
+                            if !same(this, cx) {
+                                return Err(OTHER.to_string());
+                            }
+                            this.resolve_failed(&c.rel, e.to_string(), window, cx);
+                            if e == ResolveError::ChangedSince {
+                                this.run_sync(window, cx);
+                            }
+                            Err(e.to_string())
+                        })
+                        .unwrap_or_else(|_| Err(CLOSED.into()));
                 }
             };
             let pushed = match resolved.push.clone() {
@@ -815,65 +849,93 @@ impl Workspace {
                     let Ok(call) = this.update(cx, |_, cx| {
                         super::backend_call(cx, &backend, move |b| b.sync(&key, &files, &gone))
                     }) else {
-                        return;
+                        return Err(CLOSED.into());
                     };
                     call.await.map(Some)
                 }
             };
-            this.update_in(cx, |this, window, cx| match pushed {
-                _ if !same(this, cx) => {}
-                Ok(Some(report)) => {
-                    match report.conflicts.into_iter().find(|x| x.rel == c.rel) {
-                        // Changed on the server again meanwhile: shown anew.
-                        Some(newer) => {
-                            let author = newer.server_author.clone();
-                            this.replace_conflict(newer, cx);
-                            this.resolve_failed(
-                                format!("{author} changed it again. Pick once more."),
-                                window,
-                                cx,
-                            );
-                        }
-                        None => this.settle(&c, resolved.base, resolved.touched, window, cx),
-                    }
-                }
-                Ok(None) => {
-                    let removed = c.server_deleted && choice == Choice::TakeTheirs;
-                    if removed {
-                        for ix in this.state.tabs_under(&c.rel) {
-                            this.state.close(ix);
-                            this.tabs.remove(ix);
+            this.update_in(cx, |this, window, cx| {
+                let focus = keep_focus.then(|| window.focused(cx)).flatten();
+                let out = match pushed {
+                    _ if !same(this, cx) => Err(OTHER.to_string()),
+                    Ok(Some(report)) => {
+                        match report.conflicts.into_iter().find(|x| x.rel == c.rel) {
+                            // Changed on the server again meanwhile: shown anew.
+                            Some(newer) => {
+                                let text = format!(
+                                    "{} changed it again. Pick once more.",
+                                    newer.server_author
+                                );
+                                this.replace_conflict(newer, cx);
+                                this.resolve_failed(&c.rel, text.clone(), window, cx);
+                                Err(text)
+                            }
+                            None => {
+                                this.settle(&c, resolved.base, resolved.touched, window, cx);
+                                Ok(())
+                            }
                         }
                     }
-                    this.settle(&c, resolved.base, resolved.touched, window, cx);
-                }
-                // Keep both's copy stays on disk: it holds the server's text,
-                // so a retry finds it and reuses it rather than adding a
-                // `.server-2.yaml`; left alone, it syncs like any new file.
-                Err(e) => {
-                    let text = match e {
-                        BackendError::Offline => {
-                            "You're offline. The conflict stays until you're back.".to_string()
+                    Ok(None) => {
+                        let removed = c.server_deleted && choice == Choice::TakeTheirs;
+                        if removed {
+                            for ix in this.state.tabs_under(&c.rel) {
+                                this.state.close(ix);
+                                this.tabs.remove(ix);
+                            }
                         }
-                        e => format!("Couldn't resolve it: {e}"),
-                    };
-                    this.resolve_failed(text, window, cx);
+                        this.settle(&c, resolved.base, resolved.touched, window, cx);
+                        Ok(())
+                    }
+                    // Keep both's copy stays on disk: it holds the server's text,
+                    // so a retry finds it and reuses it rather than adding a
+                    // `.server-2.yaml`; left alone, it syncs like any new file.
+                    Err(e) => {
+                        let text = match e {
+                            BackendError::Offline => {
+                                "You're offline. The conflict stays until you're back.".to_string()
+                            }
+                            e => format!("Couldn't resolve it: {e}"),
+                        };
+                        this.resolve_failed(&c.rel, text.clone(), window, cx);
+                        Err(text)
+                    }
+                };
+                if let Some(focus) = focus {
+                    this.keep_focus(focus, window, cx);
                 }
+                out
             })
-            .ok();
+            .unwrap_or_else(|_| Err(CLOSED.into()))
         })
-        .detach();
     }
 
     /// The resolution did not happen: say why; the conflict stays.
-    fn resolve_failed(&mut self, error: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn resolve_failed(
+        &mut self,
+        rel: &Path,
+        error: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.sync.running = false;
         self.conflicts_changed(cx);
-        self.conflict_error(error, cx);
+        self.conflict_error(rel, error, cx);
         if std::mem::take(&mut self.sync.again) {
             self.run_sync(window, cx);
         }
         self.sync_changed(cx);
+    }
+
+    /// Gives `focus` back after a resolution moved it (a reloaded tab's
+    /// editor takes it), unless it was the conflict screen's and the
+    /// screen closed: then it is where the screen's buttons leave it.
+    fn keep_focus(&mut self, focus: FocusHandle, window: &mut Window, cx: &mut Context<Self>) {
+        let screen = self.conflict_view.as_ref().map(|v| v.focus_handle(cx));
+        let closed = screen.as_ref() == Some(&focus) && !self.conflicts_shown();
+        if !closed && window.focused(cx).as_ref() != Some(&focus) {
+            focus.focus(window, cx);
+        }
     }
 
     fn replace_conflict(&mut self, newer: Conflict, cx: &mut Context<Self>) {

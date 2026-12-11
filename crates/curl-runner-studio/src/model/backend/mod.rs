@@ -663,6 +663,9 @@ pub trait DevControls: Send + Sync {
     /// The next publish fails with `err` (tests).
     #[cfg(test)]
     fn refuse_next_publish(&self, err: BackendError);
+    /// The next sync fails with `err` (tests).
+    #[cfg(test)]
+    fn refuse_next_sync(&self, err: BackendError);
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

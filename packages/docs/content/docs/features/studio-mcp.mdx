@@ -1,0 +1,132 @@
+---
+title: "Studio MCP (preview)"
+description: "Let an AI assistant such as Claude Code, Claude Desktop or Cursor drive curl-runner studio over MCP: open collections, edit and run requests, sync, publish."
+---
+
+curl-runner studio can act as an [MCP](https://modelcontextprotocol.io) server. An assistant you allow can open a collection, edit request files, run requests and read the results, sync, publish and share, the same way you do in the app.
+
+<Callout type="info" title="Preview">
+The MCP server is part of the [studio preview](/docs/features/studio). It is off by default, and nothing connects until you allow it.
+</Callout>
+
+## Turn it on [#enable]
+
+Open **Settings › General › AI assistants** and switch on **Let AI assistants control curl-runner studio**. The studio then serves a local socket for assistants on this Mac. Switch it off to close the socket.
+
+Only you can turn it on or change it. Assistants can't change the AI assistants settings, and while the switch is off no socket exists.
+
+## Connect an assistant [#connect]
+
+With the switch on, the card shows two snippets, each with a **Copy** button. Both point at the app you are running.
+
+For Claude Code, copy the command under **Claude Code**. It has this shape:
+
+```bash title="Terminal"
+claude mcp add curl-runner-studio -- "<path to the app>/Contents/MacOS/curl-runner-studio" mcp
+```
+
+For Claude Desktop, Cursor and other assistants, copy **Other assistants (JSON)** into the assistant's MCP configuration:
+
+```json title="MCP configuration"
+{"mcpServers":{"curl-runner-studio":{"command":"<path to the app>/Contents/MacOS/curl-runner-studio","args":["mcp"]}}}
+```
+
+The assistant starts `curl-runner-studio mcp`, a small bridge that talks to the running app. If the switch is off, the bridge prints `Turn on Settings › General › AI assistants in curl-runner studio`. If you quit the app during a call, deny the program, or turn AI assistants off, it prints `curl-runner studio closed the connection`.
+
+## Approve each program [#approval]
+
+The first time a program connects, the studio asks **Allow &lt;program&gt; to control curl-runner studio?** with three choices:
+
+- **Allow once** lets it work until it disconnects.
+- **Always allow** remembers the name the assistant reports, not a verified program. Any program running as your user that reports the same name connects without asking.
+- **Deny** refuses it.
+
+A program that reports no name shows as **Unknown client** and can only be allowed once.
+
+An unanswered prompt counts as a denial after two minutes. Remembered programs are listed in the AI assistants card, each with a **Remove** button, and **Forget all** clears the list. While an assistant is connected, the title bar shows an **AI connected** badge.
+
+## What an assistant can do [#tools]
+
+The assistant sees these tools. It handles one call at a time. Tools that wait take an optional `timeout_secs` (default 60, at most 600), and the work keeps running after a timeout. An answer of `{"busy": true}` means nothing was done: the same work is already in progress.
+
+### Status and collections [#tools-status]
+
+| Tool | What it does |
+| --- | --- |
+| `studio_status` | The studio now: version, open collection, account, sync and publish state, environment, open files. |
+| `open_collection` | Opens a folder as the collection. |
+| `new_collection` | Creates a collection in an empty or new folder and opens it. |
+| `collection_settings` | The open collection's name, folder, environments and secret names. |
+| `update_collection_settings` | Sets which names the collection marks secret. |
+| `open_from_cloud` | Opens one of your team's synced collections into a folder. |
+| `open_shared_link` | Adds your own copy of a shared collection from its link. |
+
+### Files [#tools-files]
+
+| Tool | What it does |
+| --- | --- |
+| `list_files` | The request files and folders, as the sidebar lists them. |
+| `read_file` | A request file's text. |
+| `write_file` | Replaces a file's text through the editor and saves it. Refuses a file with unsaved edits unless `overwrite` is true. |
+| `new_request` | Creates a request file. Never overwrites. |
+| `new_folder` | Makes a folder. |
+| `rename` | Renames a file or folder in place. |
+| `duplicate` | Copies a request file. Never overwrites. |
+| `delete` | Deletes a file, or a folder and everything in it. Refuses while a file in it has unsaved changes. |
+| `import` | Imports pasted curl commands or a Postman collection. |
+| `problems` | The editor's problems for one file or the whole collection. |
+
+### Running and environments [#tools-running]
+
+| Tool | What it does |
+| --- | --- |
+| `run` | Runs a request, a file or the collection and returns status, headers, the first 64 KiB of the body and checks. |
+| `history` | Stored runs, newest first. |
+| `history_entry` | One stored run. |
+| `list_environments` | Environments and their variables, secrets masked. |
+| `set_environment` | Picks the environment runs use. |
+| `set_variable` | Sets a variable. Secrets go to the Keychain. |
+
+### Sync [#tools-sync]
+
+| Tool | What it does |
+| --- | --- |
+| `sync_now` | Syncs the collection with Cloud and waits. Refuses to sync when every synced file was removed here, unless `confirm_deletions` is true. |
+| `sync_state` | The sync line, waiting changes, last sync and conflicts. |
+| `resolve_conflict` | Resolves a conflict with the conflict screen's choices. |
+
+### Publish and share [#tools-publish]
+
+| Tool | What it does |
+| --- | --- |
+| `publish` | Publishes the folder as a new version. |
+| `share_status` | Who can open the published collection. |
+| `update_share` | Changes access and the people list. Making a public share restricted needs `confirm`. |
+| `received_updates` | Copies shared with you and any newer version offered. |
+| `take_update` | Updates a received copy. Replacing files you changed needs `replace_changes`. |
+
+`publish` runs the same checks as the Publish dialog and [`curl-runner publish`](/docs/features/cloud). If they find problems, such as a YAML error or a secret's value in a file, nothing is sent and the problems are listed.
+
+### Account and settings [#tools-account]
+
+| Tool | What it does |
+| --- | --- |
+| `app_settings` | The general, editor, appearance and sync settings. |
+| `update_app_settings` | Changes those settings. It can't change the AI assistants settings. |
+| `sign_in` | Opens the sign-in page in your browser and waits for you to finish. |
+| `sign_out` | Signs out. Collections stay as they are. |
+
+`sign_in` only signs in to the server the app already uses.
+
+## Safety [#safety]
+
+- **Local only.** The studio listens on a Unix socket, `mcp.sock`, in its own app data folder, readable and writable by your user only. There is no network port.
+- **You approve each name.** A connection can't call a tool until you allow it.
+- **Files stay in the collection.** The file tools (`list_files`, `read_file`, `write_file`, `new_request`, `new_folder`, `rename`, `duplicate`, `delete`, `problems`) only touch files inside the open collection. Absolute paths, `..` and symlinks that lead outside are refused. Two things reach further: `open_collection`, `new_collection` and `open_from_cloud` take an absolute folder and make it the collection, and `import` reads a Postman file by absolute path.
+- **Keychain secrets stay masked.** Secret values show masked, as they do in the app. `read_file` returns a file's text as is, so a secret typed into a file is shown.
+- **Confirmations need an argument.** Tools with a confirmation argument (`confirm_deletions`, `replace_changes`, `confirm`, `overwrite`) refuse until the assistant passes it. `delete` is the exception: it has no confirmation argument and skips the sidebar's prompt, so naming the path is the confirmation, and it can remove a whole folder.
+- **Every call is logged.** Each call writes one line, `mcp: <client> <tool> <path-or-name>`, with no values.
+
+## Development builds [#development]
+
+Studio builds made with the `mcp-controls` feature add `ui_*` tools that read and click the app's own screen, including `ui_screenshot`. They exist to verify the studio itself. Released builds don't include them.

@@ -121,6 +121,10 @@ pub struct Runs {
     target: Option<RunTarget>,
     /// The active run's files, by group.
     groups: Vec<PathBuf>,
+    /// The file the last run could not load (no groups then).
+    load_failed: Option<PathBuf>,
+    /// Counts the runs begun: tells one run from the next.
+    seq: u64,
     /// [`text_hash`] of each group's file as the run read it from disk.
     group_hashes: Vec<Option<u64>>,
     env: String,
@@ -139,6 +143,8 @@ impl Runs {
         self.active = Some(handle);
         self.target = Some(target);
         self.groups.clear();
+        self.load_failed = None;
+        self.seq += 1;
         self.progress = None;
         self.max_attempts.clear();
         self.last_started = None;
@@ -149,6 +155,20 @@ impl Runs {
     /// What the active run runs.
     pub fn target(&self) -> Option<&RunTarget> {
         self.target.as_ref()
+    }
+
+    /// The files the last run ran, in order, or the one it could not load.
+    /// They stay after it finishes, until the next run begins.
+    pub fn ran_files(&self) -> impl Iterator<Item = &Path> {
+        self.groups
+            .iter()
+            .chain(&self.load_failed)
+            .map(PathBuf::as_path)
+    }
+
+    /// Which run began last: it changes as each one begins.
+    pub fn seq(&self) -> u64 {
+        self.seq
     }
 
     /// The environment the active run uses.
@@ -341,6 +361,7 @@ impl Runs {
             }
             RunEvent::LoadFailed { file, message } => {
                 let env = self.env.clone();
+                self.load_failed = Some(file.clone());
                 self.last
                     .entry(file)
                     .or_insert_with(|| FileRun::new(&env))
@@ -440,6 +461,18 @@ impl Workspace {
     /// A file with errors does not run.
     /// Ignored while a run is in flight (Stop comes first).
     pub fn run(&mut self, target: RunTarget, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_showing(target, true, window, cx);
+    }
+
+    /// [`run`](Self::run); a collection run's screen is shown only when
+    /// `show` (else it fills behind the screen that is up).
+    pub(in crate::ui) fn run_showing(
+        &mut self,
+        target: RunTarget,
+        show: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.runs.active.is_some() {
             return;
         }
@@ -486,7 +519,7 @@ impl Workspace {
         self.runs
             .begin(target.clone(), &root, &self.environment, handle);
         if matches!(target, RunTarget::Collection | RunTarget::Files(_)) {
-            self.open_run_view(target, ctx, window, cx);
+            self.open_run_view(target, ctx, show, window, cx);
         }
         self.runs.drain = Some(cx.spawn(async move |this, cx| {
             loop {
@@ -810,6 +843,34 @@ mod tests {
             message: "bad".into(),
         });
         assert_eq!(r.status(Path::new("b.yaml"), None), RunStatus::Failed);
+    }
+
+    #[test]
+    fn ran_files_are_the_last_runs_until_the_next_begins() {
+        let mut r = runs(RunTarget::Collection);
+        r.apply(RunEvent::Started {
+            total: 2,
+            groups: vec![("a.yaml".into(), 1), ("b/c.yaml".into(), 1)],
+            config: Default::default(),
+            keychain_names: vec![],
+        });
+        r.apply(finished(vec![]));
+        let ran: Vec<&Path> = r.ran_files().collect();
+        assert_eq!(ran, [Path::new("a.yaml"), Path::new("b/c.yaml")]);
+
+        // A run that could not load ran only the file it named.
+        let (_tx, events) = std::sync::mpsc::channel::<RunEvent>();
+        let handle = crate::model::run::RunHandle::for_test(events);
+        let seq = r.seq();
+        r.begin(RunTarget::Collection, Path::new("/c"), "staging", handle);
+        assert_eq!(r.seq(), seq + 1, "each run begun counts");
+        assert_eq!(r.ran_files().count(), 0);
+        r.apply(RunEvent::LoadFailed {
+            file: "bad.yaml".into(),
+            message: "bad".into(),
+        });
+        let ran: Vec<&Path> = r.ran_files().collect();
+        assert_eq!(ran, [Path::new("bad.yaml")]);
     }
 
     #[test]
