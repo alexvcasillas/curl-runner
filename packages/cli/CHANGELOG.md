@@ -1,5 +1,27 @@
 # @curl-runner/cli
 
+## 2.16.0
+
+### Minor Changes
+
+- [#276](https://github.com/alexvcasillas/curl-runner/pull/276) [`d1c16ce`](https://github.com/alexvcasillas/curl-runner/commit/d1c16ce3c697fc6e4a0c56ca6cdb525a46384144) Thanks [@alexvcasillas](https://github.com/alexvcasillas)! - **Let AI assistants drive the studio**
+  
+  curl-runner studio can now act as an MCP server, so assistants such as Claude Code, Claude Desktop and Cursor can open collections, edit and run requests, sync and publish.
+  
+  - **New:** `Settings › General › AI assistants` turns on a local, owner-only socket. It is off by default, and each program is asked once: `Allow once`, `Always allow` or `Deny`.
+  - **New:** tools for collections, files, runs, environments, sync, publish and share, and account settings. Secrets stay masked and paths stay inside the open collection.
+  - **New:** an `AI connected` badge shows in the title bar while an assistant is connected.
+  - **Fixed:** renaming a symlinked request file in the sidebar onto its own target no longer deletes the file.
+
+### Patch Changes
+
+- [#274](https://github.com/alexvcasillas/curl-runner/pull/274) [`0ac5135`](https://github.com/alexvcasillas/curl-runner/commit/0ac5135ef8f5063dd6590b7bd4e08ca2db5f8d4d) Thanks [@alexvcasillas](https://github.com/alexvcasillas)! - **Synced collections keep syncing when opened offline**
+  
+  The studio no longer forgets that a folder syncs with Cloud just because it can't reach the server.
+  
+  - **Fixed:** opening a synced folder while offline used to show it as local only and drop your edits from the sync. It now shows `Offline · N changes waiting` and sends them once you're back online.
+  - **Improved:** signed out, the Share button now says `Sign in to share` instead of saying sharing is coming soon.
+
 ## 2.15.1
 
 ### Patch Changes
