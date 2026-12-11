@@ -15,6 +15,12 @@ curl-runner-core = { path = "crates/curl-runner-core", version = "=2.16.0" }
 curl-runner-cloud-proto = { path = "crates/curl-runner-cloud-proto", version = "=2.16.0" }
 curl-runner-cloud-client = { path = "crates/curl-runner-cloud-client", version = "=2.16.0" }
 
+# Release binaries: whole-program LTO for 5-10% less CPU and a smaller binary.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
+
 # The docs site's WebAssembly converters (scripts/build-converters.sh): small
 # over fast, since it's downloaded. Release builds of the CLI don't use it.
 [profile.wasm]
